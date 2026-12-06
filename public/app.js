@@ -1,626 +1,752 @@
 // ════════════════════════════════════════════════════════════
-// FFFFOUND ARCHIVE — v8.1
-// Multi-source · Are.na + Tumblr · taste engine · infinite scroll
+// CAFFEINE FOR THE ABYSS — v9
+// Taste-seeded · buffered infinite feed · Are.na v3 + Tumblr
+//
+// How the feed works
+//  1. A scheduler fetches pages from ~50 sources in the background,
+//     choosing sources by taste weight (taste-profile.js + your votes).
+//     Are.na is throttled to stay under its 30 req/min guest limit.
+//  2. Everything fetched lands in a BUFFER (not the page).
+//  3. When you get within ~2.5 screens of the bottom, the best-scoring
+//     buffer items (with diversity + a bit of randomness) are appended.
+//     Scrolling never waits on the network unless the buffer is empty.
+//  4. Every source starts at a random point and wraps around, so the
+//     feed never ends; images you've already scrolled past sink.
+//  5. Cards get their final size before the image loads (aspect-ratio),
+//     so nothing on screen ever moves. Far-off images are unloaded to
+//     keep phones fast.
 // ════════════════════════════════════════════════════════════
 
-// ── CONFIG ───────────────────────────────────────────────────
-// Set your Tumblr consumer key in firebase-config.js as:
-//   window.FFFFOUND_CONFIG = { tumblrKey: 'your_key_here' }
+'use strict';
+
 const TUMBLR_KEY = window.FFFFOUND_CONFIG?.tumblrKey || '';
+const TASTE = window.TASTE || { pillars: {}, lexicon: {}, exclude: [], excludeNames: [], themes: [] };
 
 // ── SOURCES ──────────────────────────────────────────────────
-// Add/remove entries freely. type: 'arena' or 'tumblr'.
-// All 404/gone blogs are skipped gracefully at runtime.
+// pillar → which taste pillar the source mostly feeds. w → relative weight.
+// Dead sources (404 / 0 posts) are skipped automatically and remembered for a week.
 const SOURCES = [
-  // ── Are.na ──
-  { type: 'arena',  slug: 'ffffound-archive',        label: 'ffffound archive' },
+  // Are.na — the heart
+  { type: 'arena', slug: 'ffffound-archive',                  label: 'ffffound archive',          pillar: 'mixed',        w: 3.0, core: true, per: 100 },
+  { type: 'arena', slug: 'renaissance-space-age-cluttercore', label: 'space age cluttercore',     pillar: 'interiors',    w: 1.4 },
+  { type: 'arena', slug: 'sentimental-brutalism',             label: 'sentimental brutalism',     pillar: 'interiors',    w: 1.2 },
+  { type: 'arena', slug: 'spirited-objects',                  label: 'spirited objects',          pillar: 'objects',      w: 1.2 },
+  { type: 'arena', slug: 'objects-lighting-qlydx88th5k',      label: 'objects: lighting',         pillar: 'interiors',    w: 0.9 },
+  { type: 'arena', slug: 'objects-jsbjo2zneus',               label: 'objects',                   pillar: 'retro_tech',   w: 1.0 },
+  { type: 'arena', slug: 'handheld-pikn3cqqngo',              label: 'handheld',                  pillar: 'retro_tech',   w: 1.0 },
+  { type: 'arena', slug: 'teenage-engineering',               label: 'teenage engineering',       pillar: 'retro_tech',   w: 0.7 },
+  { type: 'arena', slug: 'design-companies-braun',            label: 'braun',                     pillar: 'objects',      w: 0.7 },
+  { type: 'arena', slug: 'braun-print-archive',               label: 'braun print archive',       pillar: 'graphic',      w: 0.6 },
+  { type: 'arena', slug: 'industrial-design-museum',          label: 'industrial design museum',  pillar: 'objects',      w: 0.8 },
+  { type: 'arena', slug: '80s-corporate-airbrush-high-tech',  label: '80s corporate high-tech',   pillar: 'retro_tech',   w: 0.7 },
+  { type: 'arena', slug: 'film-stills-tovga_ezjfg',           label: 'film stills',               pillar: 'cinema',       w: 1.0 },
+  { type: 'arena', slug: 'film-stills--3',                    label: 'film stills ii',            pillar: 'cinema',       w: 0.7 },
+  { type: 'arena', slug: 'film-photography-appreciation',     label: 'film photography',          pillar: 'film_photo',   w: 0.7 },
+  { type: 'arena', slug: 'sci-fi-book-covers',                label: 'sci-fi book covers',        pillar: 'retro_scifi',  w: 0.7 },
+  { type: 'arena', slug: 'american-retrofuturism',            label: 'american retrofuturism',    pillar: 'retro_scifi',  w: 0.7 },
+  { type: 'arena', slug: 'inky-lines',                        label: 'inky lines',                pillar: 'illustration', w: 0.7 },
+  { type: 'arena', slug: 'vintage-design-illustration',       label: 'vintage design illustration', pillar: 'illustration', w: 1.0 },
+  { type: 'arena', slug: 'vintage-ads-ns36nqcs3ac',           label: 'vintage ads',               pillar: 'graphic',      w: 0.6 },
+  { type: 'arena', slug: 'ephemera-ynwhnla7h9w',              label: 'ephemera',                  pillar: 'graphic',      w: 0.8 },
+  { type: 'arena', slug: 'typographic-heavy-ephemera',        label: 'typographic ephemera',      pillar: 'graphic',      w: 0.6 },
 
-  // ── Tumblr — verified large image-curation blogs ──
-  // ~106k photo posts — the spiritual successor to ffffound
-  { type: 'tumblr', blog: 'nevver',                  label: 'this isn\'t happiness' },
-  // ~50k — fine art, illustration, surrealism
-// REMOVED: cross-connect 404
-  // ~80k — classical & modern painting
-  { type: 'tumblr', blog: 'fer1972',                 label: 'fine art' },
-  // ~30k — design, craft, illustration
-  { type: 'tumblr', blog: 'sosuperawesome',          label: 'so super awesome' },
-  // ~25k — graphic design, typography, branding
-  { type: 'tumblr', blog: 'visualgraphc',            label: 'visual graphic' },
-  // ~20k — moody photography, dark aesthetic
-// REMOVED: darksilenceinsuburbia 404
-  // ~15k — architecture & maps
-  { type: 'tumblr', blog: 'archimaps',               label: 'archimaps' },
-  // ~40k — eclectic art & photography curation
-// REMOVED: likeafieldmouse 404
-  // ~10k — photography & design escape kit
-  { type: 'tumblr', blog: 'escapekit',               label: 'escape kit' },
-  // ~20k — photography, nature, art
-// REMOVED: foxesinbreeches 404
-  // ~15k — lensblr photography network
-  { type: 'tumblr', blog: 'lensblr-network',         label: 'lensblr' },
-  // ~8k — floating memos, design/art
-  { type: 'tumblr', blog: 'floatingmemos',           label: 'floating memos' },
-  // ~12k — books, paper, scissors — design/typography
-  { type: 'tumblr', blog: 'bookspaperscissors',      label: 'books paper scissors' },
-  // ~6k — jjjjound aesthetic (if accessible)
-  { type: 'tumblr', blog: 'jjjjound',                label: 'jjjjound' },
-
-  // NEW: Mid-century modern
-  { type: 'tumblr', blog: 'midcenturymoderndesign', label: 'MCM design' },
-  { type: 'tumblr', blog: 'mid-20c-blog',           label: 'mid-20c blog' },
-  { type: 'tumblr', blog: 'midcenturymodernfreak',  label: 'MCM freak' },
-  { type: 'tumblr', blog: 'midcenturymoderns',     label: 'MCM moderns' },
-  { type: 'tumblr', blog: 'vintageeveryday',       label: 'vintage everyday' },
-  // NEW: Design/typography
-  { type: 'tumblr', blog: 'thegraphicsideof',      label: 'graphics side' },
-  { type: 'tumblr', blog: 'vignellicenter',       label: 'vignelli center' },
-  { type: 'tumblr', blog: 'vintagebooksdesign',   label: 'vintage books' },
+  // Tumblr — all verified live (Dec 2026)
+  { type: 'tumblr', blog: 'nevver',                 label: "this isn't happiness",   pillar: 'mixed',        w: 2.0, core: true },
+  { type: 'tumblr', blog: 'midcenturymodernfreak',  label: 'mcm freak',              pillar: 'interiors',    w: 1.2 },
+  { type: 'tumblr', blog: 'midcenturymoderndesign', label: 'mcm design',             pillar: 'interiors',    w: 0.9 },
+  { type: 'tumblr', blog: 'midcenturymoderns',      label: 'mcm moderns',            pillar: 'interiors',    w: 0.8 },
+  { type: 'tumblr', blog: 'vintage-interiors',      label: 'vintage interiors',      pillar: 'interiors',    w: 1.1 },
+  { type: 'tumblr', blog: 'scandinaviancollectors', label: 'scandinavian collectors', pillar: 'interiors',   w: 1.0 },
+  { type: 'tumblr', blog: 'fer1972',                label: 'ghost in the machine',   pillar: 'illustration', w: 1.0 },
+  { type: 'tumblr', blog: 'illustratedbooks',       label: 'illustrated books',      pillar: 'illustration', w: 1.1 },
+  { type: 'tumblr', blog: 'surrealism',             label: 'one surrealist a day',   pillar: 'illustration', w: 0.6 },
+  { type: 'tumblr', blog: 'escapekit',              label: 'escape kit',             pillar: 'illustration', w: 0.6 },
+  { type: 'tumblr', blog: 'booooooom',              label: 'booooooom',              pillar: 'illustration', w: 0.5 },
+  { type: 'tumblr', blog: 'lensblr-network',        label: 'lensblr',                pillar: 'film_photo',   w: 0.9 },
+  { type: 'tumblr', blog: 'onlyoldphotography',     label: 'only old photography',   pillar: 'film_photo',   w: 1.0 },
+  { type: 'tumblr', blog: 'believeinfilm',          label: 'believe in film',        pillar: 'film_photo',   w: 0.8 },
+  { type: 'tumblr', blog: 'vintageeveryday',        label: 'vintage everyday',       pillar: 'film_photo',   w: 0.6 },
+  { type: 'tumblr', blog: 'vintagecameras',         label: 'vintage cameras',        pillar: 'retro_tech',   w: 0.7 },
+  { type: 'tumblr', blog: 'sosuperawesome',         label: 'so super awesome',       pillar: 'objects',      w: 0.8 },
+  { type: 'tumblr', blog: 'thingsorganizedneatly',  label: 'things organized neatly', pillar: 'objects',     w: 0.9 },
+  { type: 'tumblr', blog: '70sscifiart',            label: '70s sci-fi art',         pillar: 'retro_scifi',  w: 1.0 },
+  { type: 'tumblr', blog: 'scifiseries',            label: 'sci-fi series',          pillar: 'retro_scifi',  w: 0.6 },
+  { type: 'tumblr', blog: 'sciencefictiongallery',  label: 'science fiction gallery', pillar: 'retro_scifi', w: 0.6 },
+  { type: 'tumblr', blog: 'catsofyore',             label: 'cats of yore',           pillar: 'cats_whimsy',  w: 1.0 },
+  { type: 'tumblr', blog: 'thegraphicsideof',       label: 'graphic side of',        pillar: 'graphic',      w: 0.8 },
+  { type: 'tumblr', blog: 'vignellicenter',         label: 'vignelli center',        pillar: 'graphic',      w: 0.6 },
+  { type: 'tumblr', blog: 'vintagebooksdesign',     label: 'vintage book design',    pillar: 'graphic',      w: 0.6 },
+  { type: 'tumblr', blog: 'vintageadvertising',     label: 'vintage advertising',    pillar: 'graphic',      w: 0.6 },
+  { type: 'tumblr', blog: 'criterioncollection',    label: 'criterion',              pillar: 'cinema',       w: 0.6 },
+  { type: 'tumblr', blog: 'archimaps',              label: 'archimaps',              pillar: 'architecture', w: 0.8 },
+  { type: 'tumblr', blog: 'socialistmodernism',     label: 'socialist modernism',    pillar: 'architecture', w: 0.7 },
+  { type: 'tumblr', blog: 'bauhaus-movement',       label: 'bauhaus movement',       pillar: 'architecture', w: 0.6 },
+  { type: 'tumblr', blog: 'fuckyeahbrutalism',      label: 'brutalism',              pillar: 'architecture', w: 0.6 },
 ];
-// ─────────────────────────────────────────────────────────────
 
-const DECAY = 0.92;
-const STOP = new Set('the and for with from this that into your their have been just only also very about some over more than were then when what will would could there them they like image photo untitled www http https jpeg png jpg gif webp block attachment upload source none null undefined'.split(' '));
-const K = { ix: 'ff8-ix', fo: 'ff8-fo', st: 'ff8-st' };
+// ── TUNING ───────────────────────────────────────────────────
+const ARENA_PER = 40;           // items per Are.na page
+const ARENA_GAP = 2400;         // ms between Are.na calls (≤25/min, limit is 30)
+const TUMBLR_GAP = 350;         // ms between Tumblr calls
+const MAX_INFLIGHT = 4;         // parallel fetches
+const BUF_LOW = 90;             // refill buffer below this
+const BUF_HIGH = 260;           // stop fetching above this
+const BATCH = 24;               // cards appended per render
+const NEAR = 2.5;               // render when within N screens of bottom
+const EXPLORE = 0.15;           // share of picks that go exploring (serendipity)
+const CORE_SHARE = 0.45;        // ~45% of the feed is the ffffound core (ffffound archive + nevver)
+const PILLAR_CAP = 0.4;         // no single theme may fill more than 40% of the last 30 images
+const VOTE_HALFLIFE = 21;       // days: old likes fade so taste can drift and the feed keeps moving
+const FEATURE_BOOST = 1.8;      // today's featured theme is fetched this much more often
+const SEEN_MAX = 12000;         // remembered seen images (for daily freshness)
+const DECAY = 0.95;             // recency decay per vote
+const DEAD_TTL = 7 * 864e5;     // remember dead sources for a week
 
-// ── PER-SOURCE STATE ──────────────────────────────────────────
-const sourceState = SOURCES.map(src => ({
-  ...src,
-  page: 1,
-  offset: 0,
-  done: false,
-  totalPages: null,
-  error: false,
-}));
-let sourceIdx = 0;
+const K = { ix: 'ff9-ix', fo: 'ff9-fo', st: 'ff9-st', it: 'ff9-items', seen: 'ff9-seen', tot: 'ff9-totals', dead: 'ff9-dead' };
 
-// ── APP STATE ─────────────────────────────────────────────────
+// ── STATE ────────────────────────────────────────────────────
 const S = {
-  pool: new Map(),
+  pool: new Map(),      // id → item (everything fetched this session)
+  buf: [],              // fetched, not yet shown
+  order: [],            // items in the order they were shown
   rendered: new Set(),
-  loading: false,
-  hasMore: true,
-  ix: ld(K.ix, {}),
-  fo: ld(K.fo, {}),
-  cfg: ld(K.st, { theme: 'light' }),
-  vOpen: false, vIdx: -1, vList: [],
+  inflight: 0,
+  ix: ld(K.ix, null),   // interactions: id → { score, ts, seen, f: features }
+  fo: ld(K.fo, null),   // folders: name → [id]
+  items: ld(K.it, {}),  // snapshots of liked/saved items so collections survive reloads
+  cfg: ld(K.st, null),
+  seenArr: ld(K.seen, []),
+  totals: ld(K.tot, {}),
+  dead: ld(K.dead, {}),
+  vOpen: false, vIdx: -1,
   fb: { enabled: false, auth: null, db: null, user: null },
+  sessionSeed: Math.floor(Math.random() * 1e9),
+  arenaNext: 0, arenaBackoff: 0,
+  tumblrNext: 0, tumblrBackoff: 0,
+  netFails: 0,
+  rerun: [],            // already-seen images: shown only if nothing fresh is available
+  boost: [],            // sources to fetch next because you just liked something from them
+  bootT: Date.now(),
 };
 
-const $ = id => document.getElementById(id);
-const feed = $('feed'), sentinel = $('sentinel'), loader = $('loader');
+// Migrate v8 data (votes, folders, theme) so nothing is lost
+if (!S.ix) { S.ix = ld('ff8-ix', {}); sv(K.ix, S.ix); }
+if (!S.fo) { S.fo = ld('ff8-fo', {}); sv(K.fo, S.fo); }
+if (!S.cfg) { S.cfg = ld('ff8-st', {}); }
+S.seen = new Set(S.seenArr);
 
-// ── JS MASONRY COLUMNS ──────────────────────────────────────
-// Instead of CSS column-count (which reflows everything on append),
-// we maintain N column divs and always append to the shortest one.
-// Existing cards never move.
-let columns = [];      // array of { el: HTMLElement, h: number }
-let currentColCount = 0;
-
-function getColCount() {
-  const w = window.innerWidth;
-  if (w <= 680) return 2;
-  if (w <= 1000) return 3;
-  if (w <= 1400) return 4;
-  return 5;
-}
-
-function ensureColumns() {
-  const needed = getColCount();
-  if (needed === currentColCount && columns.length === needed) return;
-
-  // If column count changed, redistribute existing cards
-  const existingCards = [];
-  for (const col of columns) {
-    while (col.el.firstChild) {
-      existingCards.push(col.el.removeChild(col.el.firstChild));
-    }
-  }
-
-  // Clear and recreate columns
-  feed.innerHTML = '';
-  columns = [];
-  currentColCount = needed;
-
-  for (let i = 0; i < needed; i++) {
-    const col = document.createElement('div');
-    col.className = 'masonry-col';
-    feed.appendChild(col);
-    columns.push({ el: col, h: 0 });
-  }
-
-  // Re-append existing cards to shortest columns
-  for (const card of existingCards) {
-    const shortest = columns.reduce((a, b) => a.h <= b.h ? a : b);
-    shortest.el.appendChild(card);
-    // Estimate height from the card's img aspect ratio or use actual
-    shortest.h += card.offsetHeight || 200;
-  }
-}
-
-// Recalculate on resize (debounced)
-let resizeTimer;
-window.addEventListener('resize', () => {
-  clearTimeout(resizeTimer);
-  resizeTimer = setTimeout(() => {
-    if (getColCount() !== currentColCount) ensureColumns();
-  }, 250);
+const now = () => Date.now();
+const srcKey = s => s.type === 'arena' ? 'a:' + s.slug : 't:' + s.blog;
+const totKey = s => s.key + (s.type === 'arena' ? ':' + (s.per || ARENA_PER) : '');
+const sourceState = SOURCES.map(s => {
+  const key = srcKey(s);
+  const deadAt = S.dead[key];
+  return { ...s, key, page: 0, offset: -1, total: S.totals[key + (s.type === 'arena' ? ':' + (s.per || ARENA_PER) : '')] ?? null, wrapped: false,
+    dead: !!(deadAt && now() - deadAt < DEAD_TTL), fails: 0, got: 0, busy: false };
 });
+const srcByKey = new Map(sourceState.map(s => [s.key, s]));
 
-// ── STATUS — minimal feed end + about panel ─────────────────
-function updateStatus() {
-  const done = sourceState.filter(s => s.done || s.error).length;
-  const total = sourceState.length;
-  const feedEnd = $('feedEnd');
-  const feedMsg = $('feedMsg');
-  
-  if (S.pool.size > 0) {
-    feedEnd.classList.remove('off');
-    if (!S.hasMore) {
-      feedMsg.textContent = `${S.pool.size.toLocaleString()} images · end of feed`;
-      $('loadMore').style.display = 'none';
-    } else {
-      feedMsg.textContent = `${S.pool.size.toLocaleString()} images`;
-      $('loadMore').style.display = '';
-    }
-  }
+const $ = id => document.getElementById(id);
+const feed = $('feed'), loader = $('loader');
+const HOVER = matchMedia('(hover: hover) and (pointer: fine)');
+if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
 
-  // Update about panel sources if open
-  const abSrc = $('abSources');
-  const abStats = $('abStats');
-  if (abSrc) {
-    abSrc.innerHTML = '';
-    const list = document.createElement('div');
-    list.className = 'src-list';
-    sourceState.forEach(s => {
-      const tag = document.createElement('span');
-      tag.className = 'src-tag' + (s.error ? ' err' : s.done ? '' : ' active');
-      tag.textContent = s.label;
-      list.appendChild(tag);
-    });
-    abSrc.appendChild(list);
-  }
-  if (abStats) {
-    const lc = Object.values(S.ix).filter(v => v.score > 0).length;
-    const dc = Object.values(S.ix).filter(v => v.score < 0).length;
-    abStats.textContent = `${lc} liked · ${dc} hidden · ${done}/${total} sources loaded`;
-  }
+// ── TEXT / TASTE HELPERS ─────────────────────────────────────
+const STOP = new Set('the and for with from this that into your their have been just only also very about some over more than were then when what will would could there them they like image photo photos untitled www http https jpeg png jpg gif webp jpe block attachment upload source none null undefined tumblr pin download screenshot original scaled img dsc web via reblog posted'.split(' '));
+const EXCL = (TASTE.exclude || []).concat(TASTE.excludeNames || []).map(s => s.toLowerCase());
+const LEX = Object.entries(TASTE.lexicon || {}).map(([p, words]) => [p, words.map(w => w.toLowerCase())]);
+const PRIOR = Object.fromEntries(Object.entries(TASTE.pillars || {}).map(([p, v]) => [p, v.w || 0]));
+PRIOR.mixed = 0.18; // the ffffound core (ffffound, nevver)
+
+// Today's featured theme: rotates daily through your pillars (shuffled, so it's not alphabetical)
+const DAY = Math.floor((Date.now() - new Date().getTimezoneOffset() * 6e4) / 864e5);
+const PILLAR_KEYS = Object.keys(TASTE.pillars || {}).sort((a, b) => hash(a + 'abyss') - hash(b + 'abyss'));
+const TODAY = PILLAR_KEYS.length ? PILLAR_KEYS[DAY % PILLAR_KEYS.length] : null;
+
+function tok(s) {
+  return String(s || '').toLowerCase().replace(/<[^>]*>/g, ' ').replace(/[^a-z0-9\s-]/g, ' ').split(/\s+/)
+    .filter(t => t.length > 2 && t.length < 24 && !STOP.has(t) && !/^\d+$/.test(t) && !/[0-9a-f]{8,}/.test(t) && !/\d{3,}/.test(t));
 }
-
-function openAbout() {
-  $('about').classList.remove('off');
-  updateStatus();
+function excluded(text) {
+  const t = ' ' + String(text || '').toLowerCase().replace(/[^a-z0-9\s-]/g, ' ').replace(/\s+/g, ' ') + ' ';
+  return EXCL.some(w => t.includes(' ' + w + ' '));
 }
-function closeAbout() {
-  $('about').classList.add('off');
+function lexPillars(text) {
+  const t = ' ' + String(text || '').toLowerCase().replace(/[^a-z0-9\s-]/g, ' ').replace(/\s+/g, ' ') + ' ';
+  const hits = {};
+  for (const [p, words] of LEX) for (const w of words) if (t.includes(' ' + w + ' ')) hits[p] = (hits[p] || 0) + 1;
+  return hits;
 }
+// Average colour from an Are.na blurhash (its DC component) → instant coloured placeholder
+function hashColor(bh) {
+  if (!bh || bh.length < 6) return '';
+  const C = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz#$%*+,-.:;=?@[]^_{|}~';
+  let v = 0; for (const ch of bh.slice(2, 6)) { const d = C.indexOf(ch); if (d < 0) return ''; v = v * 83 + d; }
+  return `rgb(${(v >> 16) & 255},${(v >> 8) & 255},${v & 255})`;
+}
+function aspect(i) { const r = (i.w || 1) / (i.h || 1); return r < 0.82 ? 'portrait' : r > 1.18 ? 'landscape' : 'square'; }
+function hash(s) { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
 
-// ── INIT ─────────────────────────────────────────────────────
-(async () => {
+// ── INIT (called at the bottom of the file, once everything is declared) ─
+function masthead() {
+  const d = new Date();
+  const lab = TODAY ? (TASTE.pillars[TODAY].short || TASTE.pillars[TODAY].label) : '';
+  $('ed').textContent = `${d.toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short' }).toLowerCase().replace(',', '')}${lab ? '  ·  today: ' + lab : ''}`;
+}
+function init() {
+  masthead();
   applyTheme();
   bind();
   ensureColumns();
-
-  // Random start page for Are.na — skip into the archive instead of always page 1
-  const arenaSrc = sourceState.find(s => s.type === 'arena');
-  if (arenaSrc) {
-    const startPage = 1 + Math.floor(Math.random() * 80);
-    arenaSrc.page = startPage;
-    arenaSrc._startPage = startPage;
-    arenaSrc._wrapped = false;
-  }
-
-  updateStatus();
-
-  // Fast first paint: load Are.na first (reliable, fast)
-  if (arenaSrc && !arenaSrc.done) {
-    await fetchSource(arenaSrc);
-  }
-
-  observeScroll();
-
-  // Lazy-load Tumblr sources after first paint
-  setTimeout(() => {
-    fetchNext();
-  }, 800);
-
+  observeImages();
+  // Kick off several sources at once for a fast first paint
+  schedule();
+  window.addEventListener('scroll', onScroll, { passive: true });
+  setInterval(pump, 900);           // watchdog: never stall, even if a scroll event is missed
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) pump(); });
   const cfg = window.FFFFOUND_FIREBASE;
   if (cfg?.enabled && cfg?.config?.apiKey) initFB(cfg);
-})();
+}
 
-// ── FETCH DISPATCHER — keep trying until images found ────────
-async function fetchNext() {
-  if (S.loading) return;
-
-  const poolBefore = S.pool.size;
-  let attempts = 0;
-
-  // Keep trying sources round-robin until we get new images or exhaust all
-  while (attempts < sourceState.length) {
-    const src = sourceState[sourceIdx % sourceState.length];
-    sourceIdx++;
-    attempts++;
-    if (!src.done && !src.error) {
-      await fetchSource(src);
-      // If we got new images, stop and let the user scroll
-      if (S.pool.size > poolBefore) {
-        updateStatus();
-        return;
-      }
-      // Otherwise try next source immediately
-    }
+// ── SCHEDULER ────────────────────────────────────────────────
+// Picks the next source by weighted roulette: taste prior × learned affinity
+// × source weight, damped for sources already well represented in the buffer.
+function pickSource() {
+  const t = now();
+  const prof = getProfile();
+  const inBuf = {};
+  const pilBuf = {};
+  for (const it of S.buf) { inBuf[it.src] = (inBuf[it.src] || 0) + 1; if (!it.core) pilBuf[it.pillar] = (pilBuf[it.pillar] || 0) + 1; }
+  const ok = s => !s.dead && !s.busy &&
+    !(s.type === 'arena' && (t < S.arenaNext || t < S.arenaBackoff || sourceState.some(x => x.type === 'arena' && x.busy))) &&
+    !(s.type === 'tumblr' && (!TUMBLR_KEY || t < S.tumblrNext || t < S.tumblrBackoff));
+  // a like just happened → fetch more from that source right away
+  S.boost = S.boost.filter(b => t - b.t < 15000 && !srcByKey.get(b.key)?.dead);   // boosts wait their turn, expire after 15s
+  for (const b of S.boost) { const s = srcByKey.get(b.key); if (ok(s)) { S.boost.splice(S.boost.indexOf(b), 1); return s; } }
+  // keep a healthy stock of ffffound core in the buffer
+  const coreInBuf = S.buf.filter(i => i.core).length;
+  if (coreInBuf < 60 && Math.random() < 0.7) {
+    const core = sourceState.filter(s => s.core && ok(s));
+    if (core.length) return core[Math.floor(Math.random() * core.length)];
   }
+  const cands = [];
+  for (const s of sourceState) {
+    if (!ok(s)) continue;
+    const pr = (PRIOR[s.pillar] ?? 0.08) * 10;
+    // learned affinity multiplies (e^x): up to ~14× for a source you keep liking, ~0.3× for one you keep hiding
+    const learned = Math.max(-1.2, Math.min(2.6, (prof.src[s.key] || 0) * 0.5 + (prof.pillar[s.pillar] || 0) * 0.3));
+    let w = s.w * (1 + pr * 0.5) * Math.exp(learned) * (s.pillar === TODAY ? FEATURE_BOOST : 1);
+    w /= 1 + (inBuf[s.key] || 0) / 15;
+    if (!s.core) w /= 1 + (pilBuf[s.pillar] || 0) / 40;               // keep the buffer itself varied
+    if (s.fails) w /= 1 + s.fails;
+    cands.push([s, w]);
+  }
+  if (!cands.length) return null;
+  let r = Math.random() * cands.reduce((a, c) => a + c[1], 0);
+  for (const [s, w] of cands) { r -= w; if (r <= 0) return s; }
+  return cands[cands.length - 1][0];
+}
 
-  // All sources exhausted
-  S.hasMore = false;
-  updateStatus();
+let schedT = 0;
+function schedule() {
+  while (S.inflight < MAX_INFLIGHT && S.buf.length < BUF_HIGH) {
+    const src = pickSource();
+    if (!src) { if (!schedT) schedT = setTimeout(() => { schedT = 0; schedule(); }, 500); break; }
+    fetchSource(src);
+  }
 }
 
 async function fetchSource(src) {
-  if (src.done || src.error) return;
-  S.loading = true;
-  loader.classList.remove('off');
+  src.busy = true; S.inflight++;
+  if (src.type === 'arena') S.arenaNext = now() + ARENA_GAP; else S.tumblrNext = now() + TUMBLR_GAP;
+  let items = [];
   try {
-    let items = [];
-    if (src.type === 'arena')  items = await fetchArena(src);
-    if (src.type === 'tumblr') items = await fetchTumblr(src);
-    if (items && items.length > 0) {
-      const profile = buildProfile();
-      const batch = [];
-      for (const item of items) {
-        if (!item || !item.id || !item.thumb) continue; // skip malformed
-        if (S.pool.has(item.id)) continue;
-        S.pool.set(item.id, item);
-        const ix = S.ix[item.id];
-        if (ix && ix.score < -1) continue;
-        item._score = scoreItem(item, profile);
-        batch.push(item);
-      }
-      if (batch.length) {
-        batch.sort((a, b) => b._score - a._score);
-        appendCards(batch);
-      }
-    }
+    items = src.type === 'arena' ? await fetchArena(src) : await fetchTumblr(src);
+    src.fails = 0; S.netFails = 0;
   } catch (err) {
-    const msg = err?.message || String(err || 'unknown error');
-    console.warn(`[${src.label}] skipped: ${msg}`);
-    src.error = true;
-    src.done = true;
-  } finally {
-    S.loading = false;
-    loader.classList.add('off');
+    src.fails++; S.netFails++;
+    const msg = err?.message || 'network';
+    if (msg === 'dead') markDead(src);
+    else if (src.type === 'arena') S.arenaBackoff = now() + Math.min(60000, 8000 * src.fails);
+    else if (msg === 'rate') S.tumblrBackoff = now() + 60000;
+    if (src.fails >= 4) markDead(src, true);
   }
-  if (sourceState.every(s => s.done || s.error)) S.hasMore = false;
+  src.busy = false; S.inflight--;
+  ingest(items, src);
+  pump();
+  schedule();
 }
 
-// ── ARE.NA ADAPTER ───────────────────────────────────────────
+function markDead(src, temporary) {
+  src.dead = true;
+  if (!temporary) { S.dead[src.key] = now(); sv(K.dead, S.dead); }
+  else setTimeout(() => { src.dead = false; src.fails = 1; }, 5 * 60000); // retry flaky sources later
+}
+
+function ingest(items, src) {
+  if (!items?.length) return;
+  for (const it of items) {
+    if (!it || !it.id || !it.thumb || S.pool.has(it.id)) continue;
+    const ix = S.ix[it.id];
+    if (ix && ix.score < 0) continue;              // hidden by you
+    S.pool.set(it.id, it);
+    if (S.seen.has(it.id)) { if (S.rerun.length < 400) S.rerun.push(it); continue; }  // fresh first
+    S.buf.push(it);
+    src.got++;
+  }
+}
+
+// ── ARE.NA (v3 — gives real image sizes, so layout is exact) ─
 async function fetchArena(src) {
-  // First call: get channel length to calculate real page count
-  if (src.totalPages === null) {
-    try {
-      const infoRes = await fetch(`https://api.are.na/v2/channels/${src.slug}`, { headers: { Accept: 'application/json' } });
-      if (infoRes.ok) {
-        const infoJson = await infoRes.json();
-        const realLength = infoJson.length || 0;
-        src.totalPages = realLength > 0 ? Math.ceil(realLength / 100) : 99;
-        // (logged)
-      } else {
-        src.totalPages = 99; // fallback
-      }
-    } catch (e) {
-      src.totalPages = 99; // fallback
-    }
-  }
-
-  const url = `https://api.are.na/v2/channels/${src.slug}/contents?page=${src.page}&per=100`;
-  const res = await fetch(url, { headers: { Accept: 'application/json' } });
-  if (!res.ok) throw new Error(`Are.na ${res.status}`);
+  // First visit: start on a random page so every session is different
+  if (!src.page) src.page = src.total ? 1 + Math.floor(Math.random() * src.total) : 1;
+  const url = `https://api.are.na/v3/channels/${encodeURIComponent(src.slug)}/contents?page=${src.page}&per=${src.per || ARENA_PER}`;
+  let res;
+  try { res = await fetch(url, { headers: { Accept: 'application/json' } }); }
+  catch { throw new Error('network'); }       // rate-limit responses lack CORS headers → land here
+  if (res.status === 404 || res.status === 403) throw new Error('dead');
+  if (res.status === 429) throw new Error('rate');
+  if (!res.ok) throw new Error('http ' + res.status);
   const json = await res.json();
+  const meta = json.meta || {};
+  if (meta.total_pages) {
+    const first = src.total == null;
+    src.total = meta.total_pages; S.totals[totKey(src)] = src.total; sv(K.tot, S.totals);
+    if (meta.total_count === 0) throw new Error('dead');
+    if (first && src.page === 1 && src.total > 1) { src.page = 1 + Math.floor(Math.random() * src.total); }
+    else src.page++;
+  } else src.page++;
+  if (src.total && src.page > src.total) { src.page = 1; src.wrapped = true; } // loop forever
 
-  const raw = (json.contents || json.data || []).filter(x => x.image);
-  if (raw.length === 0 || src.page > src.totalPages) {
-    // If we started from a random page, wrap around to page 1
-    if (!src._wrapped && src._startPage > 1) {
-      src.page = 1;
-      src._wrapped = true;
-      return fetchArena(src); // retry from page 1
-    }
-    src.done = true;
-    return [];
+  const out = [];
+  for (const b of json.data || []) {
+    const im = b.image;
+    if (b.type !== 'Image' || !im || !im.small?.src) continue;
+    const title = (b.title || '').replace(/\.(jpe?g|png|gif|webp|jp2)\b.*$/i, '');
+    const desc = typeof b.description === 'object' ? (b.description?.plain || '') : (b.description || '');
+    const text = `${title} ${desc}`;
+    if (excluded(text)) continue;
+    out.push({
+      id: `arena-${b.id}`, src: src.key, pillar: src.pillar, core: !!src.core, color: hashColor(im.blurhash), link: `https://www.are.na/block/${b.id}`,
+      thumb: im.small.src,
+      srcset: `${im.small.src} 400w, ${im.small.src_2x || im.medium?.src || im.small.src} 800w`,
+      full: im.large?.src || im.medium?.src || im.src,
+      orig: im.src || im.large?.src,
+      w: im.width || im.small.width || 1000, h: im.height || im.small.height || 1000,
+      toks: tok(text).slice(0, 14), lex: lexPillars(text),
+      domain: safeDomain(b.source?.url || ''),
+    });
   }
-  // Stop if we've wrapped around and reached our start point
-  if (src._wrapped && src.page >= src._startPage) {
-    src.done = true;
-  }
-  src.page++;
-
-  return raw.map(r => {
-    const img = r.image || {};
-    return {
-      id:     `arena-${r.id}`,
-      thumb:  img.display?.url || img.thumb?.url || img.original?.url || '',
-      full:   img.original?.url || img.display?.url || '',
-      title:  r.title || r.generated_title || '',
-      desc:   r.description || r.content || '',
-      domain: safeDomain(r.source?.url || ''),
-      w:      img.original?.width  || img.display?.width  || 1000,
-      h:      img.original?.height || img.display?.height || 1000,
-      source: src.label,
-      tags:   [],
-    };
-  });
+  return out;
 }
 
-// ── TUMBLR ADAPTER ───────────────────────────────────────────
+// ── TUMBLR ───────────────────────────────────────────────────
 async function fetchTumblr(src) {
-  if (!TUMBLR_KEY) {
-    src.done = true;
-    return [];
+  if (src.offset < 0) {
+    // Random start inside the blog (API reads up to ~20k posts deep)
+    const cap = Math.min(src.total || 0, 19980);
+    src.offset = cap > 40 ? 20 * Math.floor(Math.random() * (cap / 20)) : 0;
   }
-
+  const url = `https://api.tumblr.com/v2/blog/${src.blog}.tumblr.com/posts/photo?api_key=${TUMBLR_KEY}&limit=20&offset=${src.offset}&npf=false`;
   let res;
-  try {
-    const url = `https://api.tumblr.com/v2/blog/${src.blog}.tumblr.com/posts/photo` +
-      `?api_key=${TUMBLR_KEY}&limit=20&offset=${src.offset}&npf=false`;
-    res = await fetch(url);
-  } catch (e) {
-    src.error = true; src.done = true;
-    return [];
-  }
-
-  if (res.status === 404 || res.status === 401 || res.status === 403 || !res.ok) {
-    src.error = true; src.done = true;
-    return [];
-  }
-
-  let json;
-  try { json = await res.json(); } catch { src.done = true; return []; }
+  try { res = await fetch(url); } catch { throw new Error('network'); }
+  if (res.status === 404 || res.status === 401 || res.status === 403) throw new Error('dead');
+  if (res.status === 429) throw new Error('rate');
+  if (!res.ok) throw new Error('http ' + res.status);
+  const json = await res.json();
   const resp = json?.response || {};
-
-  if (src.totalPages === null) {
-    const total = resp.total_posts || resp.blog?.total_posts || 0;
-    src.totalPages = Math.ceil(total / 20) || 0;
-  }
-
+  const total = resp.total_posts || resp.blog?.total_posts || 0;
+  if (!total) throw new Error('dead');
+  src.total = total; S.totals[src.key] = total; sv(K.tot, S.totals);
   const posts = resp.posts || [];
-  if (posts.length === 0) { src.done = true; return []; }
-
   src.offset += 20;
-  if (src.offset >= Math.min((src.totalPages || 0) * 20, 20000)) src.done = true;
+  if (!posts.length || src.offset >= Math.min(total, 19980)) { src.offset = 0; src.wrapped = true; } // loop
 
-  const items = [];
+  const out = [];
   for (const post of posts) {
-    const photos = post.photos || [];
-    if (!photos.length) continue;
-    photos.forEach((photo, i) => {
-      const sizes = photo.alt_sizes || [];
+    const caption = (post.caption || post.summary || '').replace(/<[^>]*>/g, ' ');
+    const tags = (post.tags || []).join(' ');
+    const text = `${tags} ${caption}`;
+    if (excluded(text)) continue;
+    (post.photos || []).forEach((photo, i) => {
+      const sizes = (photo.alt_sizes || []).filter(s => s.url && s.width).sort((a, b) => a.width - b.width);
       if (!sizes.length) return;
-      // Best display size ≤ 1280px wide
-      const best = sizes.find(s => s.width <= 1280) || sizes[0];
-      // Largest for full view
-      const orig = [...sizes].sort((a, b) => b.width - a.width)[0];
-      if (!best?.url) return;
-      const caption = (post.caption || '').replace(/<[^>]*>/g, '').trim();
-      items.push({
-        id:     `tumblr-${post.id}-${i}`,
-        thumb:  best.url,
-        full:   orig?.url || best.url,
-        title:  post.summary || caption.slice(0, 80) || '',
-        desc:   caption.slice(0, 200),
-        domain: safeDomain(post.post_url || `${src.blog}.tumblr.com`),
-        w:      best.width  || 800,
-        h:      best.height || 600,
-        source: src.label,
-        tags:   post.tags || [],
+      const best = sizes.filter(s => s.width <= 640).pop() || sizes[0];
+      const big = sizes[sizes.length - 1];
+      const set = sizes.filter(s => s.width >= 250 && s.width <= 1280);
+      out.push({
+        id: `tumblr-${post.id}-${i}`, src: src.key, pillar: src.pillar, core: !!src.core, link: post.post_url,
+        thumb: best.url,
+        srcset: set.length > 1 ? set.map(s => `${s.url} ${s.width}w`).join(', ') : '',
+        full: (sizes.filter(s => s.width <= 1280).pop() || big).url, orig: big.url,
+        w: best.width, h: best.height || best.width,
+        toks: tok(text).slice(0, 14), lex: lexPillars(text),
+        domain: src.blog,
       });
     });
   }
-  return items;
+  return out;
 }
 
-// ── SCORING ──────────────────────────────────────────────────
-function buildProfile() {
-  const tw = {}, dw = {}, aw = {};
-  const entries = Object.entries(S.ix)
-    .filter(([, v]) => v.score)
-    .sort((a, b) => (b[1].ts || 0) - (a[1].ts || 0));
-  entries.forEach(([id, v], i) => {
-    const item = S.pool.get(id);
-    if (!item) return;
-    const w = v.score * Math.pow(DECAY, i);
-    const text = `${item.title} ${item.desc} ${item.domain} ${(item.tags || []).join(' ')}`;
-    for (const t of tok(text)) tw[t] = (tw[t] || 0) + w;
-    if (item.domain) dw[item.domain] = (dw[item.domain] || 0) + w;
-    aw[aspect(item)] = (aw[aspect(item)] || 0) + w;
+// ── PROFILE (learned from votes; independent of what's loaded) ─
+let _prof = null;
+function getProfile() {
+  if (_prof) return _prof;
+  const tw = {}, src = {}, pillar = {}, asp = {};
+  const votes = Object.values(S.ix).filter(v => v.score && v.f).sort((a, b) => (b.ts || 0) - (a.ts || 0)).slice(0, 600);
+  votes.forEach((v, i) => {
+    const age = Math.max(0, (now() - (v.ts || 0)) / 864e5);
+    const w = Math.sign(v.score) * Math.min(2, Math.abs(v.score)) * Math.pow(DECAY, i) * Math.pow(0.5, age / VOTE_HALFLIFE) * (v.score < 0 ? 1.4 : 1);
+    for (const t of v.f.toks || []) tw[t] = (tw[t] || 0) + w;
+    if (v.f.src) src[v.f.src] = (src[v.f.src] || 0) + w;
+    if (v.f.pillar) pillar[v.f.pillar] = (pillar[v.f.pillar] || 0) + w;
+    for (const p of Object.keys(v.f.lex || {})) pillar[p] = (pillar[p] || 0) + w * 0.5;
+    if (v.f.aspect) asp[v.f.aspect] = (asp[v.f.aspect] || 0) + w;
   });
-  return { tw, dw, aw };
+  // squash so one source can't take over the feed
+  const sq = o => { for (const k in o) o[k] = Math.tanh(o[k] / 4) * 4; return o; };
+  _prof = { tw: sq(tw), src: sq(src), pillar: sq(pillar), asp: sq(asp), n: votes.length };
+  return _prof;
 }
 
-function scoreItem(item, profile) {
-  let s = 0;
-  const text = `${item.title} ${item.desc} ${item.domain} ${(item.tags || []).join(' ')}`;
-  for (const t of tok(text)) s += (profile.tw[t] || 0) * 2.5;
-  s += (profile.dw[item.domain] || 0) * 3;
-  s += (profile.aw[aspect(item)] || 0) * 3;
-  const ix = S.ix[item.id];
-  if (ix) s += ix.score * 40;
-  if (!ix || !ix.seen) s += 8;
-  s += (hashId(item.id) % 100) / 20;
+function scoreItem(it, p) {
+  let s = (PRIOR[it.pillar] ?? 0.1) * 30;                         // taste-profile prior (0–6)
+  for (const [pl, n] of Object.entries(it.lex || {})) s += (PRIOR[pl] || 0) * 12 * Math.min(n, 2) + (p.pillar[pl] || 0) * 1.5;
+  s += (p.pillar[it.pillar] || 0) * 3;
+  s += (p.src[it.src] || 0) * 3.5;
+  let ts = 0; for (const t of it.toks || []) ts += p.tw[t] || 0;
+  s += Math.max(-12, Math.min(12, ts * 2));
+  s += (p.asp[aspect(it)] || 0) * 1.5;
+  if (it.pillar === TODAY || (it.lex && it.lex[TODAY])) s += 4;    // today's featured theme
+  if (S.seen.has(it.id)) s -= 30;                                   // seen before → sink
+  s += (hash(it.id + S.sessionSeed) % 1000) / 1000 * 7;             // session-fresh serendipity
   return s;
 }
 
-function hashId(id) {
-  let h = 0;
-  for (let i = 0; i < id.length; i++) h = ((h << 5) - h + id.charCodeAt(i)) | 0;
-  return Math.abs(h);
+function features(it) {
+  return { src: it.src, pillar: it.pillar, toks: (it.toks || []).slice(0, 12), lex: it.lex || {}, aspect: aspect(it) };
 }
-
-// ── RENDER — append to shortest column ──────────────────────
-function appendCards(items) {
-  ensureColumns(); // make sure columns exist
-
-  for (const item of items) {
-    if (S.rendered.has(item.id)) continue;
-    if (!item.thumb) continue; // skip items with no image URL
-    S.rendered.add(item.id);
-    const card = document.createElement('div');
-    card.className = 'c'; card.dataset.id = item.id;
-    const img = document.createElement('img');
-    img.loading = 'lazy'; img.src = item.thumb; img.alt = '';
-    img.onload = () => {
-      img.classList.add('ok');
-      // Update column height tracking after image loads
-      const col = card.closest('.masonry-col');
-      if (col) {
-        const idx = columns.findIndex(c => c.el === col);
-        if (idx >= 0) columns[idx].h = col.scrollHeight;
-      }
-    };
-    img.onerror = () => {
-      // Update column height before removing
-      const col = card.closest('.masonry-col');
-      if (col) {
-        const idx = columns.findIndex(c => c.el === col);
-        if (idx >= 0) columns[idx].h = Math.max(0, columns[idx].h - (card.offsetHeight || 200));
-      }
-      card.remove();
-      S.rendered.delete(item.id);
-      S.pool.delete(item.id);
-    };
-    const overlay = document.createElement('div'); overlay.className = 'ho';
-    const bLike = document.createElement('button');
-    bLike.textContent = '♥'; bLike.title = 'Like';
-    bLike.onclick = e => { e.stopPropagation(); quickVote(item, 1, card); };
-    const bDis = document.createElement('button');
-    bDis.textContent = '×'; bDis.title = 'Hide';
-    bDis.onclick = e => { e.stopPropagation(); quickVote(item, -1, card); };
-    overlay.appendChild(bLike); overlay.appendChild(bDis);
-    const ix = S.ix[item.id];
-    if (ix?.score > 0) bLike.classList.add('hl');
-    if (ix?.score < 0) bDis.classList.add('hd');
-    updateBadge(card, item.id);
-    card.appendChild(img); card.appendChild(overlay);
-    card.onclick = () => openViewer(item);
-
-    // Place in shortest column — estimated height from aspect ratio
-    const estH = (item.h / item.w) * (feed.offsetWidth / currentColCount) || 200;
-    const shortest = columns.reduce((a, b) => a.h <= b.h ? a : b);
-    shortest.el.appendChild(card);
-    shortest.h += estH;
+function snapshot(it) {
+  S.items[it.id] = { thumb: it.thumb, full: it.full, orig: it.orig, w: it.w, h: it.h, src: it.src, link: it.link, ts: now() };
+  const keys = Object.keys(S.items);
+  if (keys.length > 3000) { // keep only items still liked or in a folder
+    const keep = new Set(Object.values(S.fo).flat());
+    for (const k of keys) if (!keep.has(k) && !(S.ix[k]?.score > 0)) delete S.items[k];
   }
+  sv(K.it, S.items);
 }
 
-function updateBadge(card, id) {
-  let b = card.querySelector('.badge');
-  const ix = S.ix[id];
-  if (ix?.score > 0) {
-    if (!b) { b = document.createElement('span'); card.appendChild(b); }
-    b.className = 'badge bl'; b.textContent = '♥';
-  } else if (b) b.remove();
-}
-
-// ── VOTE ─────────────────────────────────────────────────────
-function quickVote(item, val, card) {
-  const ix = S.ix[item.id] || { score: 0, seen: true, ts: Date.now() };
-  ix.score = ix.score === val ? 0 : clamp(ix.score + val, -3, 5);
-  ix.seen = true; ix.ts = Date.now();
-  S.ix[item.id] = ix; sv(K.ix, S.ix);
-  updateBadge(card, item.id);
-  const ol = card.querySelector('.ho');
-  if (ol) { const b = ol.querySelectorAll('button'); b[0].classList.toggle('hl', ix.score > 0); b[1].classList.toggle('hd', ix.score < 0); }
-  if (val > 0) toast('liked');
-  else if (val < 0) { toast('hidden'); card.classList.add('killed'); }
-  else toast('vote cleared');
-  syncPush(item.id);
-}
-
-// ── SCROLL ───────────────────────────────────────────────────
-function observeScroll() {
-  let fetching = false;
-  const observer = new IntersectionObserver(async ([entry]) => {
-    if (!entry.isIntersecting || fetching || !S.hasMore) return;
-    fetching = true;
-    await fetchNext();
-    fetching = false;
-    // If sentinel is still visible after fetch (no new content pushed it down),
-    // try again after a short delay
-    if (S.hasMore && entry.isIntersecting) {
-      setTimeout(() => observer.unobserve(sentinel) || observer.observe(sentinel), 300);
+// ── RENDER: pick from buffer with diversity ──────────────────
+function renderMore(n = BATCH, force = true) {
+  if (!S.buf.length && S.rerun.length && S.starveSince && now() - S.starveSince > 1500) S.buf = S.rerun.splice(0, 60); // nothing fresh → reruns
+  if (!S.buf.length) return 0;
+  // first screen: wait (≤1.2s) until at least two sources have answered, so it isn't all one source
+  if (!S.order.length && new Set(S.buf.map(i => i.src)).size < 3 && now() - S.bootT < 1000) return 0;
+  const p = getProfile();
+  const scored = S.buf.map(it => [it, scoreItem(it, p)]).sort((a, b) => b[1] - a[1]);
+  const picked = [], used = new Set();
+  const recentItems = S.order.slice(-30);
+  const recent = recentItems.map(i => i.src);
+  const take = it => { picked.push(it); used.add(it.id); recent.push(it.src); recentItems.push(it); };
+  while (picked.length < n && used.size < scored.length) {
+    const win = recentItems.slice(-30);
+    const wantCore = (win.length ? win.filter(i => i.core).length / win.length : 0) < CORE_SHARE;
+    const last3 = recent.slice(-3);
+    const pc = {}; for (const i of win) if (!i.core) pc[i.pillar] = (pc[i.pillar] || 0) + 1;
+    const okDiv = it => last3.filter(s => s === it.src).length < 2;                 // max 2 of one source in any 3
+    const sc = {}; for (const i of win) sc[i.src] = (sc[i.src] || 0) + 1;
+    const okCap = it => it.core || ((pc[it.pillar] || 0) < PILLAR_CAP * 30 && (sc[it.src] || 0) < 6);   // no theme or source takes over
+    let chosen = null;
+    if (!wantCore && Math.random() < EXPLORE) {
+      // explore: reach for themes you haven't seen in a while
+      const counts = {}; for (const i of S.order.slice(-80)) counts[i.pillar] = (counts[i.pillar] || 0) + 1;
+      const pool = scored.filter(([it]) => !used.has(it.id) && !it.core && okDiv(it) && okCap(it));
+      if (pool.length) {
+        const ranked = pool.map(([it]) => [it, (counts[it.pillar] || 0) + Math.random() * 4]).sort((a, b) => a[1] - b[1]);
+        chosen = ranked[Math.floor(Math.random() * Math.min(6, ranked.length))][0];
+      }
     }
-  }, { rootMargin: '800px' });
-  observer.observe(sentinel);
+    // best-scoring image that fits; preferences relax one at a time before diversity ever breaks
+    const passes = [it => wantCore === !!it.core && okDiv(it) && okCap(it), it => okDiv(it) && okCap(it), it => it.core && okDiv(it), okDiv];
+    for (const fits of passes) {
+      if (chosen) break;
+      for (const [it] of scored) if (!used.has(it.id) && fits(it)) { chosen = it; break; }
+    }
+    if (!chosen) {
+      if (!force || picked.length >= 6) break;     // stop rather than stack one source; next pump continues
+      chosen = scored.find(([it]) => !used.has(it.id))[0];
+    }
+    take(chosen);
+  }
+  S.buf = S.buf.filter(it => !used.has(it.id));
+  appendCards(picked);
+  return picked.length;
+}
+
+// ── MASONRY: fixed columns, append to shortest, sizes known up front ─
+let columns = [], currentColCount = 0;
+function getColCount() {
+  const w = window.innerWidth;
+  return w <= 560 ? 2 : w <= 900 ? 3 : w <= 1300 ? 4 : w <= 1800 ? 5 : 6;
+}
+function ensureColumns() {
+  const need = getColCount();
+  if (need === currentColCount && columns.length === need) return;
+  const cards = S.order.map(it => feed.querySelector(`.c[data-id="${CSS.escape(it.id)}"]`)).filter(Boolean);
+  feed.textContent = '';
+  columns = []; currentColCount = need;
+  for (let i = 0; i < need; i++) {
+    const el = document.createElement('div'); el.className = 'masonry-col';
+    feed.appendChild(el); columns.push({ el, h: 0 });
+  }
+  for (const card of cards) placeCard(card, +card.dataset.ar);
+}
+function placeCard(card, ar) {
+  const col = columns.reduce((a, b) => (a.h <= b.h ? a : b));
+  col.el.appendChild(card);
+  col.h += 1 / ar + 0.02;          // height in column-widths (+gap) — pure math, no DOM reads
+}
+let resizeT;
+window.addEventListener('resize', () => { clearTimeout(resizeT); resizeT = setTimeout(() => { ensureColumns(); pump(); }, 200); });
+
+function appendCards(list) {
+  ensureColumns();
+  const sizes = `${Math.ceil(100 / currentColCount)}vw`;
+  for (const it of list) {
+    if (S.rendered.has(it.id)) continue;
+    S.rendered.add(it.id); S.order.push(it);
+    const ar = Math.max(0.25, Math.min(4, (it.w || 1) / (it.h || 1)));
+    const card = document.createElement('div');
+    card.className = 'c'; card.dataset.id = it.id; card.dataset.ar = ar;
+    card.style.aspectRatio = String(ar);
+    if (it.color) card.style.backgroundColor = it.color;              // the image's own average colour while it loads
+    const img = document.createElement('img');
+    img.alt = ''; img.decoding = 'async'; img.draggable = false;
+    img.dataset.src = it.thumb; if (it.srcset) { img.dataset.srcset = it.srcset; img.sizes = sizes; }
+    img.onload = () => img.classList.add('ok');
+    img.onerror = () => killCard(card, it, true);
+    card.appendChild(img);
+
+    const ho = document.createElement('div'); ho.className = 'ho';
+    const bL = document.createElement('button'); bL.className = 'hb hl-b'; bL.textContent = '♥'; bL.title = 'Like'; bL.setAttribute('aria-label', 'Like');
+    const bD = document.createElement('button'); bD.className = 'hb'; bD.textContent = '×'; bD.title = 'Hide'; bD.setAttribute('aria-label', 'Hide');
+    bL.onclick = e => { e.stopPropagation(); vote(it, 1); };
+    bD.onclick = e => { e.stopPropagation(); vote(it, -1); };
+    ho.append(bL, bD); card.appendChild(ho);
+    syncCard(card, it.id);
+
+    // tap → viewer, double-tap → like (touch); click → viewer (mouse)
+    let lastTap = 0, tapT;
+    card.addEventListener('click', e => {
+      if (e.target.closest('.ho')) return;
+      if (HOVER.matches) { openViewer(it); return; }
+      const t = now();
+      if (t - lastTap < 280) { clearTimeout(tapT); lastTap = 0; if (!(S.ix[it.id]?.score > 0)) vote(it, 1); burst(card); return; }
+      lastTap = t;
+      tapT = setTimeout(() => openViewer(it), 280);
+    });
+
+    placeCard(card, ar);
+    imgIO.observe(card); seenIO.observe(card);
+  }
+  updateStatus();
+}
+
+function killCard(card, it, broken) {
+  const col = columns.find(c => c.el === card.parentElement);
+  if (col) col.h -= 1 / (+card.dataset.ar || 1) + 0.02;
+  imgIO.unobserve(card); seenIO.unobserve(card);
+  card.remove();
+  S.order = S.order.filter(x => x.id !== it.id);
+  if (broken) S.pool.delete(it.id);
+}
+
+function burst(card) {
+  const b = document.createElement('span'); b.className = 'burst'; b.textContent = '♥';
+  card.appendChild(b); setTimeout(() => b.remove(), 700);
+}
+
+// Load images only near the viewport; unload far-off ones (keeps phones fast)
+let imgIO, seenIO;
+function observeImages() {
+  imgIO = new IntersectionObserver(entries => {
+    for (const e of entries) {
+      const img = e.target.querySelector('img'); if (!img) continue;
+      if (e.isIntersecting) {
+        if (!img.getAttribute('src')) { if (img.dataset.srcset) img.srcset = img.dataset.srcset; img.src = img.dataset.src; }
+      } else if (img.getAttribute('src') && img.classList.contains('ok')) {
+        img.removeAttribute('srcset'); img.removeAttribute('src'); img.classList.remove('ok');
+      }
+    }
+  }, { rootMargin: '1400px 0px 1400px 0px' });
+  seenIO = new IntersectionObserver(entries => {
+    for (const e of entries) if (e.isIntersecting) { markSeenQuiet(e.target.dataset.id); seenIO.unobserve(e.target); }
+  }, { threshold: 0.6 });
+}
+
+// ── PUMP: keep the page ~2.5 screens ahead of you ────────────
+let ticking = false;
+let lastY = 0;
+function onScroll() {
+  // topbar slides away while you dig down, returns the moment you scroll up
+  const y = window.scrollY, bar = $('bar');
+  if (y > lastY + 8 && y > 140) bar.classList.add('hide');
+  else if (y < lastY - 8 || y < 60) bar.classList.remove('hide');
+  if (Math.abs(y - lastY) > 8) lastY = y;
+  if (!ticking) { ticking = true; requestAnimationFrame(() => { ticking = false; pump(); }); }
+}
+function pump() {
+  const vh = window.innerHeight;
+  const low = feed.getBoundingClientRect().bottom < vh * (1 + NEAR);
+  S.starveSince = low && !S.buf.length ? (S.starveSince || now()) : 0;
+  // fill until the feed extends NEAR screens below the fold
+  for (let i = 0; i < 4 && S.buf.length; i++) {
+    const b = feed.getBoundingClientRect().bottom;
+    if (b >= vh * (1 + NEAR)) break;
+    if (!renderMore(BATCH, b < vh * 1.4 && S.order.length > 40)) break;   // relax variety rules only when you're about to hit the end
+  }
+  if (S.vOpen && S.order.length - S.vIdx < 8 && S.buf.length) renderMore();
+  if (S.buf.length < BUF_LOW) schedule();
+  const starving = !S.buf.length && feed.getBoundingClientRect().bottom < vh * (1 + NEAR);
+  loader.classList.toggle('off', !starving);
+  updateStatus();
+}
+
+// ── STATUS / FOOTER / ABOUT ──────────────────────────────────
+function updateStatus() {
+  const msg = $('feedMsg');
+  const alive = sourceState.filter(s => !s.dead).length;
+  if (!S.order.length) msg.textContent = S.netFails > 3 ? 'reconnecting…' : '';
+  else if (!S.buf.length && S.netFails > 3) msg.textContent = 'reconnecting…';
+  else msg.textContent = `${S.order.length.toLocaleString()} images`;
+  $('loadMore').classList.toggle('off', !S.order.length);
+  if (!$('about').classList.contains('off')) renderAbout(alive);
+}
+
+function renderAbout() {
+  const p = getProfile();
+  const learned = p.n ? p.pillar : {};
+  const rows = Object.entries(TASTE.pillars || {})
+    .map(([k, v]) => [k, v, Math.max(0, (v.w || 0) + (learned[k] || 0) * 0.03)])
+    .sort((a, b) => b[2] - a[2]);
+  const max = Math.max(...rows.map(r => r[2]), 0.01);
+  $('abTaste').innerHTML = rows.map(([k, v, w]) =>
+    `<div class="tr${k === TODAY ? ' today' : ''}"><span class="tl">${esc(v.label)}${k === TODAY ? ' <em>today</em>' : ''}</span><span class="tb"><i style="width:${Math.round(w / max * 100)}%"></i></span></div>`).join('') +
+    (TASTE.themes?.length ? `<p class="themes">${TASTE.themes.map(esc).join(' · ')}</p>` : '');
+  const list = document.createElement('div'); list.className = 'src-list';
+  for (const s of sourceState) {
+    const tag = document.createElement('span');
+    tag.className = 'src-tag' + (s.dead ? ' err' : s.got ? ' active' : '');
+    tag.textContent = s.label; tag.title = s.dead ? 'unavailable' : `${s.got} images this session`;
+    list.appendChild(tag);
+  }
+  $('abSources').replaceChildren(list);
+  const lc = Object.values(S.ix).filter(v => v.score > 0).length;
+  const dc = Object.values(S.ix).filter(v => v.score < 0).length;
+  $('abStats').textContent = `${lc} liked · ${dc} hidden · ${S.seen.size.toLocaleString()} seen · ${S.order.length} shown today`;
+}
+function openAbout() { $('about').classList.remove('off'); renderAbout(); }
+function closeAbout() { $('about').classList.add('off'); }
+
+// ── VOTING ───────────────────────────────────────────────────
+function vote(it, val) {
+  const prev = S.ix[it.id] || { score: 0 };
+  const score = prev.score === val ? 0 : val;                     // tap again to undo
+  S.ix[it.id] = { score, ts: now(), seen: true, f: features(it) };
+  _prof = null;                                                    // re-learn on next render
+  if (score > 0) {
+    snapshot(it);
+    try { navigator.vibrate?.(8); } catch {}
+    if (srcByKey.has(it.src) && S.boost.filter(b => b.key === it.src).length < 2) { S.boost.push({ key: it.src, t: now() }); schedule(); }
+  }
+  sv(K.ix, S.ix);
+  const card = feed.querySelector(`.c[data-id="${CSS.escape(it.id)}"]`);
+  if (card) {
+    syncCard(card, it.id);
+    if (score < 0) killCard(card, it);
+  }
+  if (S.vOpen && curV()?.id === it.id) showV();
+  toast(score > 0 ? 'liked' : score < 0 ? 'hidden' : 'cleared');
+  syncPush(it.id);
+}
+function syncCard(card, id) {
+  const sc = S.ix[id]?.score || 0;
+  card.classList.toggle('liked', sc > 0);
+}
+function markSeenQuiet(id) {
+  if (!id || S.seen.has(id)) return;
+  S.seen.add(id); S.seenArr.push(id);
+  if (S.seenArr.length > SEEN_MAX) { const drop = S.seenArr.splice(0, S.seenArr.length - SEEN_MAX); drop.forEach(d => S.seen.delete(d)); }
+  clearTimeout(markSeenQuiet.t);
+  markSeenQuiet.t = setTimeout(() => sv(K.seen, S.seenArr), 1500);
 }
 
 // ── VIEWER ───────────────────────────────────────────────────
-function openViewer(item) {
-  S.vList = [...S.pool.values()].filter(i => { const ix = S.ix[i.id]; return !(ix?.score < -1); });
-  S.vIdx = Math.max(0, S.vList.findIndex(i => i.id === item.id));
+function openViewer(it) {
+  S.vIdx = Math.max(0, S.order.findIndex(i => i.id === it.id));
   S.vOpen = true; showV();
-  $('vw').classList.add('on'); document.body.style.overflow = 'hidden';
-  markSeen(item.id);
+  $('vw').classList.add('on'); document.documentElement.classList.add('locked');
 }
-function closeViewer() { S.vOpen = false; $('vw').classList.remove('on'); document.body.style.overflow = ''; }
-function navV(d) { const l = S.vList.length; if (!l) return; S.vIdx = (S.vIdx + d + l) % l; showV(); markSeen(S.vList[S.vIdx].id); }
+function closeViewer() {
+  S.vOpen = false; $('vw').classList.remove('on', 'bare'); document.documentElement.classList.remove('locked');
+  const img = $('vwImg'); img.style.transition = img.style.transform = img.style.opacity = ''; $('vwBg').style.opacity = '';
+}
+function curV() { return S.order[S.vIdx] || null; }
+function navV(d) {
+  if (d > 0 && S.vIdx >= S.order.length - 1) { if (!renderMore(8)) return; }
+  S.vIdx = Math.max(0, Math.min(S.order.length - 1, S.vIdx + d));
+  showV(); pump();
+}
 function showV() {
-  const item = S.vList[S.vIdx]; if (!item) return;
-  $('vwImg').src = item.full || item.thumb;
-  $('vO').href = item.full || item.thumb;
-  const ix = S.ix[item.id] || {};
-  $('vL').classList.toggle('al', ix.score > 0);
-  $('vD').classList.toggle('ad', ix.score < 0);
-  $('vwSt').textContent = `${S.vIdx + 1} / ${S.vList.length}`;
+  const it = curV(); if (!it) return;
+  const img = $('vwImg');
+  img.src = it.thumb;                                              // instant (cached), then sharpen
+  const hi = new Image(); hi.onload = () => { if (curV() === it) img.src = it.full; }; hi.src = it.full;
+  $('vO').href = it.orig || it.full;
+  const sc = S.ix[it.id]?.score || 0;
+  $('vL').classList.toggle('al', sc > 0);
+  $('vD').classList.toggle('ad', sc < 0);
+  for (const k of [1, 2]) { const n = S.order[S.vIdx + k]; if (n) new Image().src = n.full; }
+  markSeenQuiet(it.id);
 }
-function curV() { return S.vList[S.vIdx] || null; }
-
 function voteV(val) {
-  const item = curV(); if (!item) return;
-  const ix = S.ix[item.id] || { score: 0, seen: true, ts: Date.now() };
-  ix.score = ix.score === val ? 0 : clamp(ix.score + val, -3, 5);
-  ix.seen = true; ix.ts = Date.now();
-  S.ix[item.id] = ix; sv(K.ix, S.ix); showV();
-  const card = feed.querySelector(`[data-id="${item.id}"]`);
-  if (card) {
-    updateBadge(card, item.id);
-    const ol = card.querySelector('.ho');
-    if (ol) { const b = ol.querySelectorAll('button'); b[0].classList.toggle('hl', ix.score > 0); b[1].classList.toggle('hd', ix.score < 0); }
-    if (ix.score < -1) card.classList.add('killed');
+  const it = curV(); if (!it) return;
+  vote(it, val);
+  if ((S.ix[it.id]?.score || 0) < 0) {
+    // card was removed from order; keep index pointing at the next image
+    S.vIdx = Math.min(S.vIdx, S.order.length - 1);
+    setTimeout(showV, 120);
   }
-  if (val > 0) toast('liked');
-  else if (val < 0) { toast('hidden'); setTimeout(() => navV(1), 200); }
-  else toast('vote cleared');
-  syncPush(item.id);
 }
 
-function markSeen(id) {
-  const ix = S.ix[id] || { score: 0, ts: Date.now() };
-  ix.seen = true; if (!ix.ts) ix.ts = Date.now();
-  S.ix[id] = ix; sv(K.ix, S.ix);
-}
-
-// ── FOLDERS / PANEL ──────────────────────────────────────────
-function openSM() { const i = curV(); if (!i) return; $('sm').classList.add('on'); renderFL(i.id); }
-function closeSM() { $('sm').classList.remove('on'); }
+// ── COLLECTIONS ──────────────────────────────────────────────
+function openSM() { const i = curV(); if (!i) return; $('sm').classList.add('on'); renderFL(i.id); setTimeout(() => $('nfi').focus({ preventScroll: true }), 50); }
+function closeSM() { $('sm').classList.remove('on'); $('nfi').blur(); }
 function renderFL(iid) {
-  const fl = $('fl'); fl.innerHTML = '';
+  const fl = $('fl'); fl.textContent = '';
   const names = Object.keys(S.fo).sort();
-  if (!names.length) { fl.innerHTML = '<div style="padding:20px 14px;color:var(--muted);font-size:11px;text-align:center">no collections yet</div>'; return; }
-  names.forEach(n => {
+  if (!names.length) { fl.innerHTML = '<div class="empty">no collections yet</div>'; return; }
+  for (const n of names) {
     const ids = S.fo[n], inf = ids.includes(iid);
     const d = document.createElement('div'); d.className = 'fi' + (inf ? ' in' : '');
     d.innerHTML = `<span>${esc(n)}</span><span class="ct">${ids.length}${inf ? ' ✓' : ''}</span>`;
     d.onclick = () => { toggleInF(n, iid); renderFL(iid); };
     fl.appendChild(d);
-  });
+  }
 }
 function createF() {
   const n = $('nfi').value.trim(); if (!n) return;
   if (S.fo[n]) { toast('exists'); return; }
-  S.fo[n] = []; sv(K.fo, S.fo); $('nfi').value = ''; toast(`created "${n}"`);
-  const i = curV(); if (i && $('sm').classList.contains('on')) renderFL(i.id);
+  S.fo[n] = []; $('nfi').value = '';
+  const i = curV();
+  if (i && $('sm').classList.contains('on')) { toggleInF(n, i.id); renderFL(i.id); }   // new collection saves the current image
+  else { sv(K.fo, S.fo); syncPush(); }
 }
 function toggleInF(fn, iid) {
   const ids = S.fo[fn] || []; const i = ids.indexOf(iid);
-  if (i >= 0) { ids.splice(i, 1); toast('removed'); } else { ids.push(iid); toast(`saved to "${fn}"`); }
-  S.fo[fn] = ids; sv(K.fo, S.fo);
+  if (i >= 0) { ids.splice(i, 1); toast('removed'); }
+  else { ids.unshift(iid); const it = S.pool.get(iid); if (it) snapshot(it); toast(`saved to ${fn}`); }
+  S.fo[fn] = ids; sv(K.fo, S.fo); syncPush();
 }
 
 let pMode = 'list', pFolder = null;
@@ -631,53 +757,73 @@ function renderPN() {
   const u = S.fb.user;
   $('pnU').innerHTML = u
     ? `<span>${esc(u.displayName || u.email || 'signed in')}</span><button id="soBtn">sign out</button>`
-    : `<span>local mode</span>${S.fb.enabled ? '<button id="siBtn">sign in</button>' : ''}`;
+    : `<span>${S.fb.enabled ? 'not synced' : 'saved on this device'}</span>${S.fb.enabled ? '<button id="siBtn">sign in</button>' : ''}`;
   $('soBtn')?.addEventListener('click', signOut);
   $('siBtn')?.addEventListener('click', signIn);
   if (pMode === 'list') renderPL(); else renderPF();
 }
 function renderPL() {
-  const pl = $('pl'); pl.innerHTML = '';
-  const lc = Object.values(S.ix).filter(v => v.score > 0).length;
-  const dc = Object.values(S.ix).filter(v => v.score < 0).length;
-  const st = document.createElement('div');
-  st.style.cssText = 'padding:12px 16px;font-size:10px;color:var(--muted);letter-spacing:.08em;border-bottom:1px solid var(--line)';
-  st.textContent = `${lc} liked · ${dc} hidden · ${S.pool.size.toLocaleString()} loaded`;
-  pl.appendChild(st);
-  if (lc > 0) { const d = document.createElement('div'); d.className = 'pf'; d.innerHTML = `<span>♥ all liked</span><span class="fc">${lc}</span>`; d.onclick = () => { pMode = 'folder'; pFolder = '__liked__'; renderPN(); }; pl.appendChild(d); }
-  const names = Object.keys(S.fo).sort();
-  if (!names.length && !lc) { pl.innerHTML += '<div style="padding:30px 16px;color:var(--muted);font-size:11px;text-align:center">save images from the viewer</div>'; return; }
-  names.forEach(n => {
+  const pl = $('pl'); pl.textContent = '';
+  const liked = Object.entries(S.ix).filter(([, v]) => v.score > 0);
+  const row = (label, count, fn, del) => {
     const d = document.createElement('div'); d.className = 'pf';
-    const l = document.createElement('span'); l.textContent = n;
-    const r = document.createElement('span'); r.style.cssText = 'display:flex;align-items:center;gap:8px';
-    const c = document.createElement('span'); c.className = 'fc'; c.textContent = S.fo[n].length;
-    const del = document.createElement('button'); del.className = 'pfd'; del.textContent = 'delete';
-    del.onclick = e => { e.stopPropagation(); if (confirm(`Delete "${n}"?`)) { delete S.fo[n]; sv(K.fo, S.fo); renderPN(); } };
-    r.appendChild(c); r.appendChild(del); d.appendChild(l); d.appendChild(r);
-    d.onclick = () => { pMode = 'folder'; pFolder = n; renderPN(); };
-    pl.appendChild(d);
-  });
+    const l = document.createElement('span'); l.textContent = label;
+    const r = document.createElement('span'); r.className = 'pfr';
+    const c = document.createElement('span'); c.className = 'fc'; c.textContent = count;
+    r.appendChild(c);
+    if (del) { const b = document.createElement('button'); b.className = 'pfd'; b.textContent = 'delete'; b.onclick = e => { e.stopPropagation(); del(); }; r.appendChild(b); }
+    d.append(l, r); d.onclick = fn; pl.appendChild(d);
+  };
+  if (liked.length) row('♥ liked', liked.length, () => { pMode = 'folder'; pFolder = '__liked__'; renderPN(); });
+  for (const n of Object.keys(S.fo).sort()) {
+    row(n, S.fo[n].length, () => { pMode = 'folder'; pFolder = n; renderPN(); },
+      () => { if (confirm(`Delete "${n}"? The images stay in your likes.`)) { delete S.fo[n]; sv(K.fo, S.fo); syncPush(); renderPN(); } });
+  }
+  if (!liked.length && !Object.keys(S.fo).length) pl.innerHTML = '<div class="empty">like or save images and they collect here</div>';
 }
 function renderPF() {
-  const pl = $('pl'); pl.innerHTML = '';
+  const pl = $('pl'); pl.textContent = '';
   const ids = pFolder === '__liked__'
     ? Object.entries(S.ix).filter(([, v]) => v.score > 0).sort((a, b) => (b[1].ts || 0) - (a[1].ts || 0)).map(([id]) => id)
     : (S.fo[pFolder] || []);
-  if (!ids.length) { pl.innerHTML = '<div style="padding:30px 16px;color:var(--muted);font-size:11px;text-align:center">empty</div>'; return; }
+  const h = document.createElement('div'); h.className = 'pft'; h.textContent = pFolder === '__liked__' ? 'liked' : pFolder; pl.appendChild(h);
+  if (!ids.length) { pl.insertAdjacentHTML('beforeend', '<div class="empty">empty</div>'); return; }
   const g = document.createElement('div'); g.className = 'pgrid';
-  ids.forEach(id => {
-    const item = S.pool.get(id); if (!item) return;
-    const img = document.createElement('img'); img.src = item.thumb; img.loading = 'lazy'; img.alt = '';
-    img.onclick = () => { closePN(); openViewer(item); };
-    g.appendChild(img);
-  });
+  for (const id of ids) {
+    const it = S.pool.get(id) || (S.items[id] && { id, ...S.items[id] });
+    const cell = document.createElement('div'); cell.className = 'pcell';
+    if (it?.thumb) {
+      const img = document.createElement('img'); img.src = it.thumb; img.loading = 'lazy'; img.alt = '';
+      img.onerror = () => cell.classList.add('gone');
+      cell.appendChild(img);
+      cell.onclick = () => { closePN(); openSingle(it); };
+    } else { cell.classList.add('gone'); resolveMissing(id, cell); }
+    g.appendChild(cell);
+  }
   pl.appendChild(g);
+}
+// open an item that may not be in the current feed (from a collection)
+function openSingle(it) {
+  if (!S.rendered.has(it.id)) { S.pool.set(it.id, it); S.order.splice(Math.max(0, S.order.length), 0, it); S.rendered.add(it.id); }
+  openViewer(it);
+}
+// Older saves (before snapshots existed) — fetch Are.na block details lazily
+async function resolveMissing(id, cell) {
+  const m = /^arena-(\d+)$/.exec(id); if (!m) return;
+  try {
+    const r = await fetch(`https://api.are.na/v3/blocks/${m[1]}`); if (!r.ok) return;
+    const b = await r.json(); const im = b.image; if (!im?.small?.src) return;
+    S.items[id] = { thumb: im.small.src, full: im.large?.src || im.src, orig: im.src, w: im.width, h: im.height, src: 'a:?', link: `https://www.are.na/block/${b.id}`, ts: now() };
+    sv(K.it, S.items);
+    const img = document.createElement('img'); img.src = im.small.src; img.alt = '';
+    cell.classList.remove('gone'); cell.appendChild(img);
+    cell.onclick = () => { closePN(); openSingle({ id, ...S.items[id] }); };
+  } catch {}
 }
 
 // ── EVENTS ───────────────────────────────────────────────────
 function bind() {
-  $('bTheme').onclick = () => { S.cfg.theme = S.cfg.theme === 'dark' ? 'light' : 'dark'; sv(K.st, S.cfg); applyTheme(); };
+  $('bTheme').onclick = () => { S.cfg.theme = document.documentElement.classList.contains('dark') ? 'light' : 'dark'; sv(K.st, S.cfg); applyTheme(); };
   $('bFold').onclick = openPN;
   $('bInfo').onclick = openAbout;
   $('abX').onclick = closeAbout;
@@ -690,6 +836,7 @@ function bind() {
   $('nfb').onclick = createF;
   $('nfi').onkeydown = e => { if (e.key === 'Enter') createF(); };
   $('vwBg').onclick = closeViewer;
+  $('vwImg').onclick = () => { if (HOVER.matches) navV(1); };
   $('vL').onclick = () => voteV(1);
   $('vD').onclick = () => voteV(-1);
   $('vS').onclick = openSM;
@@ -697,40 +844,72 @@ function bind() {
   $('vN').onclick = () => navV(1);
   $('expB').onclick = exportP;
   $('impI').onchange = importP;
-  $('loadMore').onclick = async () => {
-    // Try up to 3 rounds if first attempt gets no images
-    for (let i = 0; i < 3 && S.hasMore; i++) {
-      const before = S.pool.size;
-      await fetchNext();
-      if (S.pool.size > before) break; // got images, stop
-    }
+  $('loadMore').onclick = () => {
+    // force: revive temporarily-failed sources, clear backoffs, render whatever's buffered
+    for (const s of sourceState) if (s.dead && !S.dead[s.key]) { s.dead = false; s.fails = 0; }
+    S.arenaBackoff = S.tumblrBackoff = 0; S.netFails = 0;
+    if (!renderMore()) toast('loading…');
+    schedule(); pump();
   };
   document.addEventListener('keydown', e => {
+    if ($('sm').classList.contains('on')) { if (e.key === 'Escape') closeSM(); return; }
+    if (e.target.matches('input')) return;
     if (S.vOpen) {
       if (e.key === 'Escape') closeViewer();
       else if (e.key === 'ArrowRight' || e.key === 'j') navV(1);
-      else if (e.key === 'ArrowLeft'  || e.key === 'k') navV(-1);
+      else if (e.key === 'ArrowLeft' || e.key === 'k') navV(-1);
       else if (e.key === 'f') voteV(1);
       else if (e.key === 'x') voteV(-1);
       else if (e.key === 's') openSM();
-      else if (e.key === 'o') { const i = curV(); if (i) window.open(i.full, '_blank'); }
+      else if (e.key === 'o') { const i = curV(); if (i) window.open(i.orig || i.full, '_blank', 'noopener'); }
       return;
     }
-    if ($('sm').classList.contains('on')) { if (e.key === 'Escape') closeSM(); return; }
     if ($('pn').classList.contains('on')) { if (e.key === 'Escape') closePN(); return; }
     if (!$('about').classList.contains('off')) { if (e.key === 'Escape') closeAbout(); return; }
   });
-  let tx = 0;
-  $('vw').addEventListener('touchstart', e => { tx = e.touches[0].clientX; }, { passive: true });
-  $('vw').addEventListener('touchend', e => {
-    if (!S.vOpen) return;
-    const dx = e.changedTouches[0].clientX - tx;
-    if (Math.abs(dx) > 60) navV(dx < 0 ? 1 : -1);
+  // viewer gestures: the image follows your finger; swipe sideways to move, down to close,
+  // tap to hide the controls, double-tap to like
+  const vimg = $('vwImg'), vbg = $('vwBg');
+  let g = null, lastTapV = 0, tapTV = 0;
+  const setT = (tf, op, bgOp, anim) => { vimg.style.transition = anim ? 'transform .24s cubic-bezier(.2,.8,.2,1), opacity .24s' : 'none'; vimg.style.transform = tf; vimg.style.opacity = op; vbg.style.opacity = bgOp; };
+  $('vw').addEventListener('touchstart', e => {
+    if (e.target.closest('#vwBar') || e.touches.length > 1) { g = null; return; }
+    g = { x: e.touches[0].clientX, y: e.touches[0].clientY, t: now(), dx: 0, dy: 0, axis: null };
   }, { passive: true });
+  $('vw').addEventListener('touchmove', e => {
+    if (!g || e.touches.length > 1) { g = null; return; }
+    g.dx = e.touches[0].clientX - g.x; g.dy = e.touches[0].clientY - g.y;
+    if (!g.axis && Math.hypot(g.dx, g.dy) > 10) g.axis = Math.abs(g.dx) > Math.abs(g.dy) ? 'x' : 'y';
+    if (g.axis === 'x') setT(`translateX(${g.dx}px)`, 1 - Math.min(.35, Math.abs(g.dx) / 900), '', false);
+    else if (g.axis === 'y' && g.dy > 0) setT(`translateY(${g.dy}px) scale(${1 - Math.min(.15, g.dy / 1600)})`, 1, String(1 - Math.min(.7, g.dy / 420)), false);
+  }, { passive: true });
+  $('vw').addEventListener('touchend', () => {
+    if (!g || !S.vOpen) return;
+    const { dx, dy, axis, t } = g; g = null;
+    const fast = now() - t < 260;
+    if (!axis) {                                                   // a tap
+      const tt = now();
+      if (tt - lastTapV < 300) { clearTimeout(tapTV); lastTapV = 0; const it = curV(); if (it && !(S.ix[it.id]?.score > 0)) voteV(1); burst($('vw')); return; }
+      lastTapV = tt; tapTV = setTimeout(() => $('vw').classList.toggle('bare'), 300);
+      return;
+    }
+    if (axis === 'x' && (Math.abs(dx) > 70 || (fast && Math.abs(dx) > 30))) {
+      const dir = dx < 0 ? 1 : -1;
+      if ((dir > 0 && S.vIdx >= S.order.length - 1 && !S.buf.length) || (dir < 0 && S.vIdx === 0)) { setT('', '', '', true); return; }
+      setT(`translateX(${-dir * innerWidth}px)`, 0, '', true);
+      setTimeout(() => { navV(dir); setT(`translateX(${dir * 60}px)`, 0, '', false); requestAnimationFrame(() => requestAnimationFrame(() => setT('', '', '', true))); }, 200);
+    } else if (axis === 'y' && dy > 110) {
+      setT(`translateY(${innerHeight}px)`, 0, '0', true); setTimeout(closeViewer, 220);
+    } else setT('', '', '', true);                                 // snap back
+  }, { passive: true });
+  $('about').classList.add('off');
 }
-function applyTheme() { document.body.classList.toggle('dark', S.cfg.theme === 'dark'); }
+function applyTheme() {
+  const dark = S.cfg.theme ? S.cfg.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+  document.documentElement.classList.toggle('dark', dark);
+}
 
-// ── FIREBASE ─────────────────────────────────────────────────
+// ── FIREBASE (optional sync) ─────────────────────────────────
 async function initFB(cfg) {
   try {
     const { initializeApp } = await import('https://www.gstatic.com/firebasejs/12.12.0/firebase-app.js');
@@ -740,63 +919,91 @@ async function initFB(cfg) {
     S.fb.auth = A.getAuth(app); S.fb.db = D.getFirestore(app); S.fb.enabled = true;
     S.fb._A = A; S.fb._D = D;
     await A.setPersistence(S.fb.auth, A.browserLocalPersistence);
+    A.getRedirectResult(S.fb.auth).catch(() => {});
     A.onAuthStateChanged(S.fb.auth, async u => {
       S.fb.user = u || null;
-      if (u) { toast(`synced as ${u.displayName || u.email}`); await pullCloud(); }
+      if (u) { await pullCloud(); _prof = null; toast('synced'); }
+      if ($('pn').classList.contains('on')) renderPN();
     });
-  } catch (e) { console.error('Firebase failed', e); }
+  } catch (e) { console.warn('[sync] unavailable', e?.message || e); }
 }
-async function signIn() { try { await S.fb._A.signInWithPopup(S.fb.auth, new S.fb._A.GoogleAuthProvider()); } catch (e) { toast('sign-in failed'); } }
+async function signIn() {
+  const A = S.fb._A; if (!A) return;
+  const p = new A.GoogleAuthProvider();
+  try { await A.signInWithPopup(S.fb.auth, p); }
+  catch (e) {
+    // iOS / in-app browsers often block popups → fall back to redirect
+    if (/popup|operation-not-supported|cancelled/.test(e?.code || '')) { try { await A.signInWithRedirect(S.fb.auth, p); return; } catch {} }
+    toast('sign-in failed');
+  }
+}
 async function signOut() { await S.fb._A.signOut(S.fb.auth); S.fb.user = null; toast('signed out'); renderPN(); }
 
-let syncT = null;
+let syncT = null; const dirty = new Set();
 function syncPush(iid) {
+  if (iid) dirty.add(iid);
   if (!S.fb.user || !S.fb.db) return;
   clearTimeout(syncT);
   syncT = setTimeout(async () => {
-    const { doc, setDoc, serverTimestamp } = S.fb._D;
+    const { doc, setDoc, serverTimestamp, writeBatch } = S.fb._D;
+    const uid = S.fb.user.uid;
     try {
-      if (iid && S.ix[iid]) await setDoc(doc(S.fb.db, 'users', S.fb.user.uid, 'interactions', iid), { ...S.ix[iid], syncedAt: serverTimestamp() }, { merge: true });
-      await setDoc(doc(S.fb.db, 'users', S.fb.user.uid, 'private', 'folders'), { data: S.fo, syncedAt: serverTimestamp() }, { merge: true });
-    } catch (e) { console.error('sync error', e); }
-  }, 800);
+      const ids = [...dirty]; dirty.clear();
+      for (let i = 0; i < ids.length; i += 400) {
+        const b = writeBatch(S.fb.db);
+        for (const id of ids.slice(i, i + 400)) if (S.ix[id]) b.set(doc(S.fb.db, 'users', uid, 'interactions', id), { ...S.ix[id], syncedAt: serverTimestamp() }, { merge: true });
+        await b.commit();
+      }
+      await setDoc(doc(S.fb.db, 'users', uid, 'private', 'folders'), { data: S.fo, syncedAt: serverTimestamp() }, { merge: true });
+      const keep = new Set([...Object.values(S.fo).flat(), ...Object.keys(S.ix).filter(k => S.ix[k].score > 0)]);
+      const items = Object.fromEntries(Object.entries(S.items).filter(([k]) => keep.has(k)).slice(-1500));
+      await setDoc(doc(S.fb.db, 'users', uid, 'private', 'items'), { data: items, syncedAt: serverTimestamp() });
+    } catch (e) { console.warn('[sync] push failed', e?.message || e); }
+  }, 1000);
 }
 async function pullCloud() {
-  if (!S.fb.user || !S.fb.db) return;
   const { collection, doc, getDoc, getDocs } = S.fb._D;
   try {
     const uid = S.fb.user.uid;
     const snap = await getDocs(collection(S.fb.db, 'users', uid, 'interactions'));
-    snap.forEach(d => { const v = d.data(); const c = S.ix[d.id]; if (!c || (v.ts || 0) > (c.ts || 0)) S.ix[d.id] = v; });
+    snap.forEach(d => { const v = d.data(); const c = S.ix[d.id]; if (!c || (v.ts || 0) > (c.ts || 0)) { delete v.syncedAt; S.ix[d.id] = v; } });
     const fs = await getDoc(doc(S.fb.db, 'users', uid, 'private', 'folders'));
-    if (fs.exists()) { const rf = fs.data().data || {}; Object.entries(rf).forEach(([n, ids]) => { S.fo[n] = [...new Set([...(S.fo[n] || []), ...ids])]; }); }
-    sv(K.ix, S.ix); sv(K.fo, S.fo);
-  } catch (e) { console.error('pull error', e); }
+    if (fs.exists()) for (const [n, ids] of Object.entries(fs.data().data || {})) S.fo[n] = [...new Set([...(S.fo[n] || []), ...ids])];
+    const is = await getDoc(doc(S.fb.db, 'users', uid, 'private', 'items'));
+    if (is.exists()) Object.assign(S.items, is.data().data || {});
+    sv(K.ix, S.ix); sv(K.fo, S.fo); sv(K.it, S.items);
+    for (const id of Object.keys(S.ix)) dirty.add(id);
+    syncPush();
+  } catch (e) { console.warn('[sync] pull failed', e?.message || e); }
 }
 
 // ── EXPORT / IMPORT ──────────────────────────────────────────
 function exportP() {
-  const b = new Blob([JSON.stringify({ interactions: S.ix, folders: S.fo, settings: S.cfg }, null, 2)], { type: 'application/json' });
+  const b = new Blob([JSON.stringify({ v: 9, interactions: S.ix, folders: S.fo, items: S.items, settings: S.cfg }, null, 1)], { type: 'application/json' });
   const u = URL.createObjectURL(b); const a = document.createElement('a');
-  a.href = u; a.download = 'ffffound-profile.json'; a.click(); URL.revokeObjectURL(u); toast('exported');
+  a.href = u; a.download = 'caffeine-for-the-abyss-profile.json'; a.click(); setTimeout(() => URL.revokeObjectURL(u), 1000); toast('exported');
 }
 async function importP(e) {
   const f = e.target.files?.[0]; if (!f) return;
   try {
     const p = JSON.parse(await f.text());
-    if (p.interactions) Object.entries(p.interactions).forEach(([k, v]) => { const c = S.ix[k]; if (!c || (v.ts || 0) > (c.ts || 0)) S.ix[k] = v; });
-    if (p.folders) Object.entries(p.folders).forEach(([n, ids]) => { S.fo[n] = [...new Set([...(S.fo[n] || []), ...ids])]; });
-    sv(K.ix, S.ix); sv(K.fo, S.fo); toast('imported');
+    if (p.interactions) for (const [k, v] of Object.entries(p.interactions)) { const c = S.ix[k]; if (!c || (v.ts || 0) > (c.ts || 0)) S.ix[k] = v; }
+    if (p.folders) for (const [n, ids] of Object.entries(p.folders)) S.fo[n] = [...new Set([...(S.fo[n] || []), ...ids])];
+    if (p.items) Object.assign(S.items, p.items);
+    sv(K.ix, S.ix); sv(K.fo, S.fo); sv(K.it, S.items); _prof = null; toast('imported'); renderPN();
   } catch { toast('import failed'); }
   e.target.value = '';
 }
 
 // ── UTILS ────────────────────────────────────────────────────
-function tok(s) { return String(s || '').toLowerCase().replace(/[^a-z0-9\s-]/g, ' ').split(/\s+/).filter(t => t.length > 2 && !STOP.has(t)); }
-function aspect(i) { const r = (i.w || 1) / (i.h || 1); return r < 0.82 ? 'portrait' : r > 1.18 ? 'landscape' : 'square'; }
 function safeDomain(u) { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } }
-function clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }
-function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
 function sv(k, d) { try { localStorage.setItem(k, JSON.stringify(d)); } catch {} }
 function ld(k, fb) { try { const r = localStorage.getItem(k); return r ? JSON.parse(r) : fb; } catch { return fb; } }
-function toast(m) { const x = document.querySelector('.toast'); if (x) x.remove(); const t = document.createElement('div'); t.className = 'toast'; t.textContent = m; document.body.appendChild(t); setTimeout(() => t.remove(), 1600); }
+function toast(m) {
+  document.querySelector('.toast')?.remove();
+  const t = document.createElement('div'); t.className = 'toast'; t.textContent = m;
+  document.body.appendChild(t); setTimeout(() => t.remove(), 1400);
+}
+
+init();

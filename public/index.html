@@ -3,39 +3,113 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#f4f1ec" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0b0b0a" media="(prefers-color-scheme: dark)">
 <title>Caffeine for the Abyss</title>
+<link rel="preconnect" href="https://api.are.na" crossorigin>
+<link rel="preconnect" href="https://images.are.na">
+<link rel="preconnect" href="https://api.tumblr.com" crossorigin>
+<link rel="preconnect" href="https://64.media.tumblr.com">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@400;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="styles.css">
+<script>
+  // Apply theme before first paint so dark mode never flashes light
+  try {
+    var t = (JSON.parse(localStorage.getItem('ff9-st') || localStorage.getItem('ff8-st') || '{}').theme);
+    if (t === 'dark' || (!t && matchMedia('(prefers-color-scheme: dark)').matches)) document.documentElement.classList.add('dark');
+  } catch (e) {}
+</script>
 </head>
 <body>
-<nav id="bar"><span class="wm">Caffeine for the Abyss</span><div class="nav"><button id="bInfo" title="About">ⓘ</button><button id="bFold" title="Collections">◫</button><button id="bTheme" title="Theme">◐</button></div></nav>
-<main id="feed"></main>
-<div id="sentinel"></div>
-<div id="feedEnd" class="off">
-  <button id="loadMore" title="Load more">↓</button>
+
+<nav id="bar">
+  <div class="mast"><span class="wm">Caffeine for the Abyss</span><span class="ed" id="ed"></span></div>
+  <div class="nav">
+    <button id="bInfo" title="About" aria-label="About">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4"/><circle cx="8" cy="4.9" r=".55" class="fill"/></svg>
+    </button>
+    <button id="bFold" title="Collections" aria-label="Collections">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.8 4.2h4.3l1.4 1.5h6.7v7.1H1.8z"/></svg>
+    </button>
+    <button id="bTheme" title="Theme" aria-label="Toggle theme">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 1.5a6.5 6.5 0 0 1 0 13z" class="fill"/></svg>
+    </button>
+  </div>
+</nav>
+
+<main id="feed" aria-live="off"></main>
+<div id="loader" class="off"><span class="dot"></span><span class="dot"></span><span class="dot"></span></div>
+<div id="feedEnd">
+  <button id="loadMore" title="Load more" aria-label="Load more">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v10M3.8 8.6 8 12.8l4.2-4.2"/></svg>
+  </button>
   <span id="feedMsg"></span>
 </div>
-<div id="loader"><span class="dot"></span><span class="dot"></span><span class="dot"></span></div>
-<div id="vw"><div id="vwBg"></div><img id="vwImg" alt=""><div id="vwBar"><button id="vL" class="vb" title="Like (f)">♥</button><button id="vD" class="vb" title="Dislike (x)">×</button><button id="vS" class="vb" title="Save (s)">◫</button><a id="vO" class="vb" target="_blank" rel="noopener" title="Original (o)">↓</a><button id="vP" class="vb vn" title="Prev">‹</button><button id="vN" class="vb vn" title="Next">›</button></div><div id="vwSt"></div></div>
-<div id="sm"><div class="mbg"></div><div class="mbox"><div class="mhd"><span>save to collection</span><button id="smX">×</button></div><div id="fl"></div><div class="mnw"><input id="nfi" type="text" placeholder="new collection name" maxlength="40"><button id="nfb">+</button></div></div></div>
-<div id="pn"><div class="pnBg"></div><div class="pnC"><div class="pnH"><span>collections</span><button id="pnX">×</button></div><div class="pnU" id="pnU"></div><div id="pl"></div><div class="pnF"><button id="pnBk" class="off">← back</button><div class="pa"><button id="expB">export</button><label class="fl">import<input type="file" id="impI" accept="application/json" hidden></label></div></div></div></div>
+
+<div id="vw" role="dialog" aria-modal="true" aria-label="Image viewer">
+  <div id="vwBg"></div>
+  <img id="vwImg" alt="">
+  <div id="vwBar">
+    <button id="vL" class="vb" title="Like (f)" aria-label="Like">♥</button>
+    <button id="vD" class="vb" title="Hide (x)" aria-label="Hide">×</button>
+    <button id="vS" class="vb" title="Save (s)" aria-label="Save to collection">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.8 4.2h4.3l1.4 1.5h6.7v7.1H1.8z"/></svg>
+    </button>
+    <a id="vO" class="vb" target="_blank" rel="noopener" title="Original (o)" aria-label="Open original">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v8M4.3 7 8 10.7 11.7 7M3 13.5h10"/></svg>
+    </a>
+    <button id="vP" class="vb vn" title="Previous (←)" aria-label="Previous">‹</button>
+    <button id="vN" class="vb vn" title="Next (→)" aria-label="Next">›</button>
+  </div>
+  <div id="vwSt"></div>
+</div>
+
+<div id="sm">
+  <div class="mbg"></div>
+  <div class="mbox">
+    <div class="mhd"><span>save to collection</span><button id="smX" aria-label="Close">×</button></div>
+    <div id="fl"></div>
+    <div class="mnw"><input id="nfi" type="text" placeholder="new collection" maxlength="40"><button id="nfb" aria-label="Create collection">+</button></div>
+  </div>
+</div>
+
+<div id="pn">
+  <div class="pnBg"></div>
+  <div class="pnC">
+    <div class="pnH"><span>collections</span><button id="pnX" aria-label="Close">×</button></div>
+    <div class="pnU" id="pnU"></div>
+    <div id="pl"></div>
+    <div class="pnF">
+      <button id="pnBk" class="off">← back</button>
+      <div class="pa"><button id="expB">export</button><label class="fl">import<input type="file" id="impI" accept="application/json" hidden></label></div>
+    </div>
+  </div>
+</div>
+
 <div id="about" class="off">
   <div class="abBg"></div>
   <div class="abC">
-    <div class="abH"><span>about</span><button id="abX">×</button></div>
+    <div class="abH"><span>about</span><button id="abX" aria-label="Close">×</button></div>
     <div class="abBody">
-      <p>A private visual archive that learns your taste. Like images to surface similar content. Dislike to suppress.</p>
-      <h4>how it works</h4>
-      <p>The algorithm builds a profile from your votes — tokens from titles, domains, aspect ratios — weighted by recency. New images are scored against this profile. Liked content floats up. Disliked content disappears.</p>
+      <p>A private, endless visual archive tuned to your taste. Nothing to read, just pictures.</p>
+      <h4>how it learns</h4>
+      <p>About half of what you see is the original ffffound archive. The rest is curated from your taste, and each day leans into a different theme.</p>
+      <p>♥ boosts the source, the subject and the shape of an image. × hides it and quietly suppresses things like it. Recent votes count most and old ones fade, so your taste can drift. Some picks deliberately wander into themes you haven't seen lately, and anything you've already scrolled past sinks to the back, so every visit starts fresh.</p>
+      <h4>your taste</h4>
+      <div id="abTaste"></div>
+      <h4>gestures</h4>
+      <p class="kbd">tap: open · double-tap: like<br>viewer: swipe ← → · swipe down to close · tap to hide controls · double-tap to like<br>keys: ← → j k · f like · x hide · s save · o original · esc close</p>
       <h4>sources</h4>
       <div id="abSources"></div>
       <div id="abStats"></div>
     </div>
   </div>
 </div>
+
 <script src="firebase-config.js"></script>
+<script src="taste-profile.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
