@@ -85,7 +85,7 @@ const SOURCES = [
 ];
 
 // ── TUNING ───────────────────────────────────────────────────
-const ARENA_PER = 40;           // items per Are.na page
+const ARENA_PER = 60;           // items per Are.na page
 const ARENA_GAP = 2400;         // ms between Are.na calls (≤25/min, limit is 30)
 const TUMBLR_GAP = 350;         // ms between Tumblr calls
 const MAX_INFLIGHT = 4;         // parallel fetches
@@ -94,7 +94,7 @@ const BUF_HIGH = 260;           // stop fetching above this
 const BATCH = 24;               // cards appended per render
 const NEAR = 2.5;               // render when within N screens of bottom
 const EXPLORE = 0.15;           // share of picks that go exploring (serendipity)
-const CORE_SHARE = 0.45;        // ~45% of the feed is the ffffound core (ffffound archive + nevver)
+const CORE_SHARE = 0.30;        // ~30% of the feed is the ffffound core (ffffound archive + nevver); ~70% your taste
 const PILLAR_CAP = 0.4;         // no single theme may fill more than 40% of the last 30 images
 const VOTE_HALFLIFE = 21;       // days: old likes fade so taste can drift and the feed keeps moving
 const FEATURE_BOOST = 1.8;      // today's featured theme is fetched this much more often
@@ -163,6 +163,33 @@ const DAY = Math.floor((Date.now() - new Date().getTimezoneOffset() * 6e4) / 864
 const PILLAR_KEYS = Object.keys(TASTE.pillars || {}).sort((a, b) => hash(a + 'abyss') - hash(b + 'abyss'));
 const TODAY = PILLAR_KEYS.length ? PILLAR_KEYS[DAY % PILLAR_KEYS.length] : null;
 
+// What share of the curated feed each theme *should* get: your profile weights,
+// tilted by what you like/hide, with today's theme lifted. The feed steers toward this.
+let _tgt = null;
+function pillarTargets() {
+  if (_tgt) return _tgt;
+  const learned = getProfile().pillar;
+  const t = {};
+  for (const k of PILLAR_KEYS) t[k] = (PRIOR[k] || 0.02) * Math.exp(Math.max(-1, Math.min(1.5, (learned[k] || 0) * 0.3))) * (k === TODAY ? 1.5 : 1);
+  const sum = Object.values(t).reduce((a, b) => a + b, 0) || 1;
+  for (const k in t) t[k] /= sum;
+  return (_tgt = t);
+}
+// target − actual share (recent curated images shown, plus what's waiting in the buffer)
+function pillarDeficit(extra = []) {
+  const tgt = pillarTargets(), have = {};
+  const shown = S.order.slice(-200).concat(extra).filter(i => !i.core).slice(-80);
+  const taken = new Set(extra.map(i => i.id));
+  const waiting = S.buf.filter(i => !i.core && !taken.has(i.id));
+  let n = 0;
+  for (const i of shown) { have[i.pillar] = (have[i.pillar] || 0) + 1; n++; }
+  for (const i of waiting) { have[i.pillar] = (have[i.pillar] || 0) + 0.5; n += 0.5; }
+  const d = {};
+  if (n < 20) return d;                                            // too early to steer: no history yet
+  for (const k in tgt) d[k] = tgt[k] - (have[k] || 0) / n;
+  return d;
+}
+
 function tok(s) {
   return String(s || '').toLowerCase().replace(/<[^>]*>/g, ' ').replace(/[^a-z0-9\s-]/g, ' ').split(/\s+/)
     .filter(t => t.length > 2 && t.length < 24 && !STOP.has(t) && !/^\d+$/.test(t) && !/[0-9a-f]{8,}/.test(t) && !/\d{3,}/.test(t));
@@ -223,28 +250,43 @@ function pickSource() {
   // a like just happened → fetch more from that source right away
   S.boost = S.boost.filter(b => t - b.t < 15000 && !srcByKey.get(b.key)?.dead);   // boosts wait their turn, expire after 15s
   for (const b of S.boost) { const s = srcByKey.get(b.key); if (ok(s)) { S.boost.splice(S.boost.indexOf(b), 1); return s; } }
-  // keep a healthy stock of ffffound core in the buffer
-  const coreInBuf = S.buf.filter(i => i.core).length;
-  if (coreInBuf < 60 && Math.random() < 0.7) {
-    const core = sourceState.filter(s => s.core && ok(s));
-    if (core.length) return core[Math.floor(Math.random() * core.length)];
+  // keep each ffffound-core source stocked in the buffer (the one you like more, more so)
+  {
+    const core = sourceState.filter(s => s.core && ok(s)).map(s => {
+      const aff = Math.exp(Math.max(-1.2, Math.min(2, (prof.src[s.key] || 0) * 0.5)));
+      return [s, aff, (inBuf[s.key] || 0) < 25 * aff];
+    }).filter(c => c[2]);
+    if (core.length && Math.random() < 0.6) { let r = Math.random() * core.reduce((a, c) => a + c[1], 0); for (const [s, w] of core) if ((r -= w) <= 0) return s; return core[0][0]; }
   }
+  // a source chosen earlier but rate-limited at the time gets its turn first
+  if (S.pending) {
+    const p = S.pending;
+    if (p.s.dead || t - p.t > 8000) S.pending = null;
+    else if (ok(p.s)) { S.pending = null; return p.s; }
+  }
+  const tgt = pillarTargets(), def = pillarDeficit();
+  const pilW = {};
+  for (const s of sourceState) if (!s.core && !s.dead) pilW[s.pillar] = (pilW[s.pillar] || 0) + s.w;
   const cands = [];
   for (const s of sourceState) {
-    if (!ok(s)) continue;
-    const pr = (PRIOR[s.pillar] ?? 0.08) * 10;
-    // learned affinity multiplies (e^x): up to ~14× for a source you keep liking, ~0.3× for one you keep hiding
-    const learned = Math.max(-1.2, Math.min(2.6, (prof.src[s.key] || 0) * 0.5 + (prof.pillar[s.pillar] || 0) * 0.3));
-    let w = s.w * (1 + pr * 0.5) * Math.exp(learned) * (s.pillar === TODAY ? FEATURE_BOOST : 1);
+    if (s.core || s.dead || s.busy || (s.type === 'tumblr' && !TUMBLR_KEY)) continue;   // throttled sources stay in the draw
+    // learned affinity for this exact source: up to ~7× for one you keep liking, ~0.3× for one you keep hiding
+    const learned = Math.max(-1.2, Math.min(2, (prof.src[s.key] || 0) * 0.5));
+    let w = (s.w / (pilW[s.pillar] || 1)) * (tgt[s.pillar] || 0.02) * Math.exp(10 * Math.max(-0.15, Math.min(0.25, def[s.pillar] || 0))) * Math.exp(learned);
     w /= 1 + (inBuf[s.key] || 0) / 15;
-    if (!s.core) w /= 1 + (pilBuf[s.pillar] || 0) / 40;               // keep the buffer itself varied
+    if (s.stale) w /= 1 + s.stale * 2;                              // keeps returning only images you've seen
     if (s.fails) w /= 1 + s.fails;
     cands.push([s, w]);
   }
   if (!cands.length) return null;
-  let r = Math.random() * cands.reduce((a, c) => a + c[1], 0);
-  for (const [s, w] of cands) { r -= w; if (r <= 0) return s; }
-  return cands[cands.length - 1][0];
+  let r = Math.random() * cands.reduce((a, c) => a + c[1], 0), pick = cands[cands.length - 1][0];
+  for (const [s, w] of cands) { r -= w; if (r <= 0) { pick = s; break; } }
+  // if the winner is rate-limited right now, wait for it rather than favouring whichever source is free
+  // (otherwise Tumblr-heavy themes crowd out Are.na-heavy ones) — unless the page is about to run dry
+  if (ok(pick)) return pick;
+  if (!S.pending) S.pending = { s: pick, t };
+  if (S.buf.length < 24) { const free = cands.filter(([s]) => ok(s)); if (free.length) return free[Math.floor(Math.random() * free.length)][0]; }
+  return null;
 }
 
 let schedT = 0;
@@ -285,6 +327,7 @@ function markDead(src, temporary) {
 
 function ingest(items, src) {
   if (!items?.length) return;
+  const before = src.got;
   for (const it of items) {
     if (!it || !it.id || !it.thumb || S.pool.has(it.id)) continue;
     const ix = S.ix[it.id];
@@ -294,6 +337,7 @@ function ingest(items, src) {
     S.buf.push(it);
     src.got++;
   }
+  src.stale = src.got === before ? (src.stale || 0) + 1 : 0;
 }
 
 // ── ARE.NA (v3 — gives real image sizes, so layout is exact) ─
@@ -392,6 +436,7 @@ async function fetchTumblr(src) {
 let _prof = null;
 function getProfile() {
   if (_prof) return _prof;
+  _tgt = null;
   const tw = {}, src = {}, pillar = {}, asp = {};
   const votes = Object.values(S.ix).filter(v => v.score && v.f).sort((a, b) => (b.ts || 0) - (a.ts || 0)).slice(0, 600);
   votes.forEach((v, i) => {
@@ -410,8 +455,10 @@ function getProfile() {
 }
 
 function scoreItem(it, p) {
-  let s = (PRIOR[it.pillar] ?? 0.1) * 30;                         // taste-profile prior (0–6)
-  for (const [pl, n] of Object.entries(it.lex || {})) s += (PRIOR[pl] || 0) * 12 * Math.min(n, 2) + (p.pillar[pl] || 0) * 1.5;
+  // theme proportions are steered separately (pillarTargets/pillarDeficit), so the profile prior isn't added
+  // again here — otherwise big themes win every ranking and smaller ones pile up unseen
+  let s = 0;
+  for (const [pl, n] of Object.entries(it.lex || {})) s += Math.min(n, 2) * 1.5 + (p.pillar[pl] || 0) * 1.5;
   s += (p.pillar[it.pillar] || 0) * 3;
   s += (p.src[it.src] || 0) * 3.5;
   let ts = 0; for (const t of it.toks || []) ts += p.tw[t] || 0;
@@ -448,9 +495,14 @@ function renderMore(n = BATCH, force = true) {
   const recentItems = S.order.slice(-30);
   const recent = recentItems.map(i => i.src);
   const take = it => { picked.push(it); used.add(it.id); recent.push(it.src); recentItems.push(it); };
+  let def = pillarDeficit();
+  // the ffffound share flexes with your votes on it: 30% by default, up to 60% if you keep liking it, down to 15% if not
+  const coreAff = sourceState.filter(x => x.core).reduce((a, x) => a + (p.src[x.key] || 0), 0) / 2;
+  const coreShare = Math.max(0.15, Math.min(0.6, CORE_SHARE * Math.exp(0.35 * coreAff)));
   while (picked.length < n && used.size < scored.length) {
+    if (picked.length % 4 === 3) def = pillarDeficit(picked);
     const win = recentItems.slice(-30);
-    const wantCore = (win.length ? win.filter(i => i.core).length / win.length : 0) < CORE_SHARE;
+    const wantCore = (win.length ? win.filter(i => i.core).length / win.length : 0) < coreShare;
     const last3 = recent.slice(-3);
     const pc = {}; for (const i of win) if (!i.core) pc[i.pillar] = (pc[i.pillar] || 0) + 1;
     const okDiv = it => last3.filter(s => s === it.src).length < 2;                 // max 2 of one source in any 3
@@ -467,10 +519,17 @@ function renderMore(n = BATCH, force = true) {
       }
     }
     // best-scoring image that fits; preferences relax one at a time before diversity ever breaks
-    const passes = [it => wantCore === !!it.core && okDiv(it) && okCap(it), it => okDiv(it) && okCap(it), it => it.core && okDiv(it), okDiv];
+    const passes = [it => wantCore === !!it.core && okDiv(it) && okCap(it), it => okDiv(it) && okCap(it), it => it.core && okDiv(it)];
+    if (force) passes.push(it => okDiv(it) && (it.core || (pc[it.pillar] || 0) < 15));   // about to hit the bottom: soften the cap to 15/30
+    if (force) passes.push(okDiv);
     for (const fits of passes) {
       if (chosen) break;
-      for (const [it] of scored) if (!used.has(it.id) && fits(it)) { chosen = it; break; }
+      let best = -Infinity;
+      for (const [it, sc] of scored) {
+        if (used.has(it.id) || !fits(it)) continue;
+        const v = it.core ? sc : sc + (def[it.pillar] || 0) * 200;  // steer toward themes below their share
+        if (v > best) { best = v; chosen = it; }
+      }
     }
     if (!chosen) {
       if (!force || picked.length >= 6) break;     // stop rather than stack one source; next pump continues
