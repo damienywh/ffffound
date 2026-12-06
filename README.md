@@ -1,135 +1,87 @@
-# ffffound
+# Caffeine for the Abyss
 
-A minimal, private, taste-learning image browser over the Are.na FFFFOUND archive.
+A private, endless, taste-learning image feed. No titles, no captions — pictures only.
 
-Infinite scroll. No titles. No clutter. Just images that learn what you like.
+## Taste profile
 
-## How it works
+Built from Instagram `following.json` (999 accounts) plus feed screenshots. Lives in
+`public/taste-profile.js` — edit weights there and the feed follows.
 
-- **Masonry feed** pulls pages from the `ffffound-archive` channel on Are.na
-- **Infinite scroll** loads and ranks images continuously
-- **Click any image** to open the fullscreen viewer
-- **Like / Dislike** teaches the algorithm your taste — liked content floats up, disliked content disappears
-- **Save to collections** to organize images into personal folders
-- **Dark mode** toggle in the top bar
+43 celebrity / entertainment accounts were excluded, and ~380 personal / friend accounts
+were left out of the weighting. The 250 most recent follows count double, because recent
+taste leans harder into interiors, retro tech, objects and flea markets.
 
-### Ranking algorithm
+| Pillar | Weight | Signals from your follows |
+|---|---|---|
+| Mid-century & 70s interiors | 20% | ochre.home, retrouvius, the_60s_interior, 70sarchives, apartamento, squareroomsmag, flea + antique markets |
+| Illustration & quiet comics | 17% | quentinblake, davidshrigley, jamesjeanart, poorlydrawnlines, eastendpress, kellianderson |
+| Film & street photography | 12% | magnumphotos, martinparrstudio, saulleiterpage, williamklein_estate, lomography, ricoh gr |
+| Retro tech & handhelds | 12% | teenageengineering, retrobraun, gameboygarage, retrogamecorps, technostalgism |
+| Objects, toys & small things | 10% | legobuilds, nanoscape, yuchenrui_automata, strangecattoys, papercollective |
+| Retro sci-fi & pulp ephemera | 7% | retroscifiart, vintage_scifiart, terriblyawesomecovers, 70sdinnerparty |
+| Cats & gentle whimsy | 6% | catsofyore, cats.in.cinema, catsanddogsinthewindow |
+| Graphic design & print ephemera | 6% | Vignelli, book covers, Swiss + Japanese print, ads |
+| Cinema stills | 5% | criterioncollection, a24, japanesefilmclub, asiancinemaarchive |
+| Modernist & brutalist architecture | 5% | modernistperambulations, robertrhodesarchitecture, socialist modernism |
 
-The feed learns from your votes using:
+Recurring themes: warm 1960s–80s colour; teak, chrome, leather and tile; flea-market finds; objects
+on plain backgrounds; grain over sharpness; hand-drawn over digital; Japan / Singapore nostalgia;
+London streets and markets.
 
-- **Token similarity** — words from titles/descriptions of liked images boost similar content
-- **Domain affinity** — if you consistently like images from certain sources, more appear
-- **Aspect preference** — portrait/landscape/square bias learned from your votes
-- **Recency weighting** — recent votes matter more than old ones
-- **Domain diversity** — prevents the feed from clustering around one source
-- **Serendipity noise** — random factor to keep discovery alive
+## Sources (53, all verified live Dec 2026)
 
-Downvotes strongly suppress content. The feed re-ranks on every scroll cycle.
+- **Are.na (22 channels):** ffffound-archive plus channels matched to the pillars — space-age
+  cluttercore, sentimental brutalism, spirited objects, lighting, handhelds, Teenage Engineering,
+  Braun, industrial design museum, 80s corporate high-tech, film stills, sci-fi book covers,
+  American retrofuturism, vintage design illustration, ephemera, vintage ads.
+- **Tumblr (31 blogs):** nevver, mid-century interiors, Scandinavian Collectors, illustrated
+  books, Only Old Photography, Believe in Film, 70s Sci-Fi Art, Cats of Yore, Vignelli,
+  Socialist Modernism, Bauhaus, Criterion and more. Removed as dead/empty: floatingmemos,
+  visualgraphc, bookspaperscissors, jjjjound, mid-20c-blog.
 
-### Keyboard shortcuts (in viewer)
+Images tagged with celebrity/NSFW terms or excluded names are filtered out (`exclude` in the profile).
 
-| Key | Action |
-|-----|--------|
-| `f` | Like |
-| `x` | Dislike |
-| `s` | Save to collection |
-| `o` | Open original |
-| `←` / `k` | Previous |
-| `→` / `j` | Next |
-| `Esc` | Close |
+## How the feed works
+
+1. A scheduler fetches from ~50 sources in the background, picking sources by taste weight ×
+   what you've liked. Are.na is throttled to ≤25 requests/min (its guest limit is 30/min —
+   bursts over that were the old "Load failed" errors).
+2. Fetched images go into a buffer, not the page. When you're within ~2.5 screens of the
+   bottom, the best-scoring buffered images are appended, with diversity rules (max 2 of any 3
+   from one source) and 12% random picks for serendipity. Scrolling never waits on the network.
+3. Every source starts at a random point and wraps around — the feed never ends. Images you've
+   already scrolled past (last 12,000) go to a reserve that's only used if nothing fresh is left,
+   so every visit starts fresh.
+4. Cards are sized from the image's real dimensions before it loads (Are.na v3 API), so nothing
+   on screen ever moves. Images more than ~1.5 screens away are unloaded to keep phones fast.
+
+### Learning
+
+- ♥ boosts that image's source (up to ~14× more often), its pillar, words in its tags, and its
+  shape. Liking also triggers an immediate "more like this" fetch.
+- × hides the image and suppresses similar things (dislikes weigh 1.4×).
+- Recent votes count most. Votes keep their features, so the profile survives reloads.
+
+### Gestures
+
+- Desktop: hover for tiny ♥ / × · click to open
+- Phone: tap to open · double-tap to like
+- Viewer: ← → / j k · f like · x hide · s save · o original · esc close · swipe down to close
 
 ### Collections
 
-- Create named collections from the save modal
-- Browse collections from the ⊞ panel
-- Toggle images in/out of collections
-- "All liked" virtual collection auto-generated
+Save from the viewer. Saved and liked items keep a snapshot, so collections show thumbnails
+after a reload. Older saves from Are.na are resolved lazily.
 
-### Persistence
+## Data
 
-Everything is stored in `localStorage` by default. Use **export** to back up your profile (interactions + folders) and **import** to restore it.
-
-## Optional: Firebase cloud sync
-
-Enable sign-in to sync your taste profile across browsers and devices.
-
-### 1. Create a Firebase project
-
-1. Create a project in [Firebase Console](https://console.firebase.google.com)
-2. Add a Web app
-3. Copy the config object
-4. Enable Authentication (Google provider)
-5. Enable Cloud Firestore
-
-### 2. Add your config
-
-Edit `public/firebase-config.js`:
-
-```js
-window.FFFFOUND_FIREBASE = {
-  enabled: true,
-  config: {
-    apiKey: 'YOUR_API_KEY',
-    authDomain: 'YOUR_PROJECT.firebaseapp.com',
-    projectId: 'YOUR_PROJECT_ID',
-    storageBucket: 'YOUR_PROJECT.firebasestorage.app',
-    messagingSenderId: 'YOUR_SENDER_ID',
-    appId: 'YOUR_APP_ID'
-  },
-  providers: {
-    google: true,
-    facebook: false
-  }
-};
-```
-
-### 3. Apply Firestore rules
-
-```
-rules_version = '2';
-service cloud.firestore {
-  match /databases/{database}/documents {
-    match /users/{userId}/{document=**} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
-    }
-  }
-}
-```
-
-### 4. Add your domain to Firebase Auth
-
-Add your deployed domain to Firebase Authentication → Authorized domains.
-
-## Optional: Are.na proxy
-
-If direct Are.na API calls fail (CORS/rate limits), deploy the Cloudflare Worker:
-
-```
-cd cloudflare-worker
-wrangler deploy
-```
-
-Then modify the `CHANNEL` fetch URL in `app.js` to point to your worker.
+Stored in `localStorage` (`ff9-*`, migrated automatically from `ff8-*`). Optional Firebase sync
+(Google sign-in from the collections panel; falls back to redirect where popups are blocked)
+stores interactions, folders and item snapshots under `users/{uid}/`. Export/import JSON from
+the collections panel.
 
 ## Deploy
 
-Upload the `public/` folder to any static host:
-- Cloudflare Pages
-- GitHub Pages
-- Netlify
-- Vercel
-- Any web server
-
-## Files
-
-```
-public/
-  index.html            — app shell
-  styles.css            — editorial dark/light theme
-  app.js                — feed engine, ranking, viewer, folders, Firebase
-  firebase-config.js    — placeholder config (edit to enable sync)
-cloudflare-worker/
-  worker.js             — optional Are.na API proxy
-  wrangler.toml         — Cloudflare Worker config
-firestore.rules         — recommended Firestore security rules
-```
+Upload `public/` to any static host (currently Cloudflare Pages at doomscroll.damienyeo.com).
+Add the domain to Firebase Auth → Authorized domains. `firestore.rules` restricts each user to
+their own data.
