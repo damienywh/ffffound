@@ -43,12 +43,16 @@ Images tagged with celebrity/NSFW terms or excluded names are filtered out (`exc
 
 ## The mix
 
-- **ffffound core (~45%)**: the original ffffound archive (pages of 100) plus nevver, its spiritual
-  successor. The core is guaranteed by a render quota and kept stocked in the buffer.
-- **Curated (~55%)**: the 51 taste-matched sources, ranked by your profile.
-- **Never stale**: a different featured theme each day (shown in the masthead), 15% of curated picks
-  deliberately reach into themes you haven't seen lately, no theme may fill more than 12 of any 30
-  images and no source more than 6, and likes fade with a 21-day half-life so taste can drift.
+- **ffffound core (~30%)**: the original ffffound archive (pages of 100) plus nevver, its spiritual
+  successor. Flexes with your votes: up to 60% if you keep liking it, down to 15% if you keep hiding it.
+- **Your taste (~70%)**: the 51 sources matched to your Instagram follows. Each theme is fetched and
+  shown in proportion to its profile weight (not to how many sources it has). The feed tracks
+  target vs actual share and pulls harder on themes running below target. Likes and hides tilt the
+  targets.
+- **Never stale**: a different featured theme each day (shown in the masthead, ×1.5 share), 15% of
+  curated picks reach into themes you haven't seen lately, no theme may fill more than 12 of any 30
+  images (15 if you're about to hit the bottom) and no source more than 6, sources that only return
+  images you've seen are asked less, and likes fade with a 21-day half-life so taste can drift.
 
 ## How the feed works
 
