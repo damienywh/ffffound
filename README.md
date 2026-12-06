@@ -41,6 +41,15 @@ London streets and markets.
 
 Images tagged with celebrity/NSFW terms or excluded names are filtered out (`exclude` in the profile).
 
+## The mix
+
+- **ffffound core (~45%)**: the original ffffound archive (pages of 100) plus nevver, its spiritual
+  successor. The core is guaranteed by a render quota and kept stocked in the buffer.
+- **Curated (~55%)**: the 51 taste-matched sources, ranked by your profile.
+- **Never stale**: a different featured theme each day (shown in the masthead), 15% of curated picks
+  deliberately reach into themes you haven't seen lately, no theme may fill more than 12 of any 30
+  images and no source more than 6, and likes fade with a 21-day half-life so taste can drift.
+
 ## How the feed works
 
 1. A scheduler fetches from ~50 sources in the background, picking sources by taste weight ×
@@ -66,7 +75,8 @@ Images tagged with celebrity/NSFW terms or excluded names are filtered out (`exc
 
 - Desktop: hover for tiny ♥ / × · click to open
 - Phone: tap to open · double-tap to like
-- Viewer: ← → / j k · f like · x hide · s save · o original · esc close · swipe down to close
+- Viewer: swipe ← → (image follows your finger) · swipe down to close · tap to hide controls ·
+  double-tap to like · keys ← → / j k · f like · x hide · s save · o original · esc
 
 ### Collections
 

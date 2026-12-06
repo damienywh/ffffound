@@ -27,7 +27,7 @@ const TASTE = window.TASTE || { pillars: {}, lexicon: {}, exclude: [], excludeNa
 // Dead sources (404 / 0 posts) are skipped automatically and remembered for a week.
 const SOURCES = [
   // Are.na — the heart
-  { type: 'arena', slug: 'ffffound-archive',                  label: 'ffffound archive',          pillar: 'mixed',        w: 2.2 },
+  { type: 'arena', slug: 'ffffound-archive',                  label: 'ffffound archive',          pillar: 'mixed',        w: 3.0, core: true, per: 100 },
   { type: 'arena', slug: 'renaissance-space-age-cluttercore', label: 'space age cluttercore',     pillar: 'interiors',    w: 1.4 },
   { type: 'arena', slug: 'sentimental-brutalism',             label: 'sentimental brutalism',     pillar: 'interiors',    w: 1.2 },
   { type: 'arena', slug: 'spirited-objects',                  label: 'spirited objects',          pillar: 'objects',      w: 1.2 },
@@ -51,7 +51,7 @@ const SOURCES = [
   { type: 'arena', slug: 'typographic-heavy-ephemera',        label: 'typographic ephemera',      pillar: 'graphic',      w: 0.6 },
 
   // Tumblr — all verified live (Dec 2026)
-  { type: 'tumblr', blog: 'nevver',                 label: "this isn't happiness",   pillar: 'mixed',        w: 1.6 },
+  { type: 'tumblr', blog: 'nevver',                 label: "this isn't happiness",   pillar: 'mixed',        w: 2.0, core: true },
   { type: 'tumblr', blog: 'midcenturymodernfreak',  label: 'mcm freak',              pillar: 'interiors',    w: 1.2 },
   { type: 'tumblr', blog: 'midcenturymoderndesign', label: 'mcm design',             pillar: 'interiors',    w: 0.9 },
   { type: 'tumblr', blog: 'midcenturymoderns',      label: 'mcm moderns',            pillar: 'interiors',    w: 0.8 },
@@ -88,12 +88,16 @@ const SOURCES = [
 const ARENA_PER = 40;           // items per Are.na page
 const ARENA_GAP = 2400;         // ms between Are.na calls (≤25/min, limit is 30)
 const TUMBLR_GAP = 350;         // ms between Tumblr calls
-const MAX_INFLIGHT = 3;         // parallel fetches
+const MAX_INFLIGHT = 4;         // parallel fetches
 const BUF_LOW = 90;             // refill buffer below this
 const BUF_HIGH = 260;           // stop fetching above this
 const BATCH = 24;               // cards appended per render
 const NEAR = 2.5;               // render when within N screens of bottom
-const EXPLORE = 0.12;           // share of picks that are random (serendipity)
+const EXPLORE = 0.15;           // share of picks that go exploring (serendipity)
+const CORE_SHARE = 0.45;        // ~45% of the feed is the ffffound core (ffffound archive + nevver)
+const PILLAR_CAP = 0.4;         // no single theme may fill more than 40% of the last 30 images
+const VOTE_HALFLIFE = 21;       // days: old likes fade so taste can drift and the feed keeps moving
+const FEATURE_BOOST = 1.8;      // today's featured theme is fetched this much more often
 const SEEN_MAX = 12000;         // remembered seen images (for daily freshness)
 const DECAY = 0.95;             // recency decay per vote
 const DEAD_TTL = 7 * 864e5;     // remember dead sources for a week
@@ -133,10 +137,11 @@ S.seen = new Set(S.seenArr);
 
 const now = () => Date.now();
 const srcKey = s => s.type === 'arena' ? 'a:' + s.slug : 't:' + s.blog;
+const totKey = s => s.key + (s.type === 'arena' ? ':' + (s.per || ARENA_PER) : '');
 const sourceState = SOURCES.map(s => {
   const key = srcKey(s);
   const deadAt = S.dead[key];
-  return { ...s, key, page: 0, offset: -1, total: S.totals[key] ?? null, wrapped: false,
+  return { ...s, key, page: 0, offset: -1, total: S.totals[key + (s.type === 'arena' ? ':' + (s.per || ARENA_PER) : '')] ?? null, wrapped: false,
     dead: !!(deadAt && now() - deadAt < DEAD_TTL), fails: 0, got: 0, busy: false };
 });
 const srcByKey = new Map(sourceState.map(s => [s.key, s]));
@@ -151,7 +156,12 @@ const STOP = new Set('the and for with from this that into your their have been 
 const EXCL = (TASTE.exclude || []).concat(TASTE.excludeNames || []).map(s => s.toLowerCase());
 const LEX = Object.entries(TASTE.lexicon || {}).map(([p, words]) => [p, words.map(w => w.toLowerCase())]);
 const PRIOR = Object.fromEntries(Object.entries(TASTE.pillars || {}).map(([p, v]) => [p, v.w || 0]));
-PRIOR.mixed = 0.14; // general-taste sources (ffffound, nevver)
+PRIOR.mixed = 0.18; // the ffffound core (ffffound, nevver)
+
+// Today's featured theme: rotates daily through your pillars (shuffled, so it's not alphabetical)
+const DAY = Math.floor((Date.now() - new Date().getTimezoneOffset() * 6e4) / 864e5);
+const PILLAR_KEYS = Object.keys(TASTE.pillars || {}).sort((a, b) => hash(a + 'abyss') - hash(b + 'abyss'));
+const TODAY = PILLAR_KEYS.length ? PILLAR_KEYS[DAY % PILLAR_KEYS.length] : null;
 
 function tok(s) {
   return String(s || '').toLowerCase().replace(/<[^>]*>/g, ' ').replace(/[^a-z0-9\s-]/g, ' ').split(/\s+/)
@@ -167,11 +177,24 @@ function lexPillars(text) {
   for (const [p, words] of LEX) for (const w of words) if (t.includes(' ' + w + ' ')) hits[p] = (hits[p] || 0) + 1;
   return hits;
 }
+// Average colour from an Are.na blurhash (its DC component) → instant coloured placeholder
+function hashColor(bh) {
+  if (!bh || bh.length < 6) return '';
+  const C = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz#$%*+,-.:;=?@[]^_{|}~';
+  let v = 0; for (const ch of bh.slice(2, 6)) { const d = C.indexOf(ch); if (d < 0) return ''; v = v * 83 + d; }
+  return `rgb(${(v >> 16) & 255},${(v >> 8) & 255},${v & 255})`;
+}
 function aspect(i) { const r = (i.w || 1) / (i.h || 1); return r < 0.82 ? 'portrait' : r > 1.18 ? 'landscape' : 'square'; }
 function hash(s) { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
 
 // ── INIT (called at the bottom of the file, once everything is declared) ─
+function masthead() {
+  const d = new Date();
+  const lab = TODAY ? (TASTE.pillars[TODAY].short || TASTE.pillars[TODAY].label) : '';
+  $('ed').textContent = `${d.toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short' }).toLowerCase().replace(',', '')}${lab ? '  ·  today: ' + lab : ''}`;
+}
 function init() {
+  masthead();
   applyTheme();
   bind();
   ensureColumns();
@@ -192,21 +215,29 @@ function pickSource() {
   const t = now();
   const prof = getProfile();
   const inBuf = {};
-  for (const it of S.buf) inBuf[it.src] = (inBuf[it.src] || 0) + 1;
+  const pilBuf = {};
+  for (const it of S.buf) { inBuf[it.src] = (inBuf[it.src] || 0) + 1; if (!it.core) pilBuf[it.pillar] = (pilBuf[it.pillar] || 0) + 1; }
   const ok = s => !s.dead && !s.busy &&
     !(s.type === 'arena' && (t < S.arenaNext || t < S.arenaBackoff || sourceState.some(x => x.type === 'arena' && x.busy))) &&
     !(s.type === 'tumblr' && (!TUMBLR_KEY || t < S.tumblrNext || t < S.tumblrBackoff));
   // a like just happened → fetch more from that source right away
   S.boost = S.boost.filter(b => t - b.t < 15000 && !srcByKey.get(b.key)?.dead);   // boosts wait their turn, expire after 15s
   for (const b of S.boost) { const s = srcByKey.get(b.key); if (ok(s)) { S.boost.splice(S.boost.indexOf(b), 1); return s; } }
+  // keep a healthy stock of ffffound core in the buffer
+  const coreInBuf = S.buf.filter(i => i.core).length;
+  if (coreInBuf < 60 && Math.random() < 0.7) {
+    const core = sourceState.filter(s => s.core && ok(s));
+    if (core.length) return core[Math.floor(Math.random() * core.length)];
+  }
   const cands = [];
   for (const s of sourceState) {
     if (!ok(s)) continue;
     const pr = (PRIOR[s.pillar] ?? 0.08) * 10;
     // learned affinity multiplies (e^x): up to ~14× for a source you keep liking, ~0.3× for one you keep hiding
     const learned = Math.max(-1.2, Math.min(2.6, (prof.src[s.key] || 0) * 0.5 + (prof.pillar[s.pillar] || 0) * 0.3));
-    let w = s.w * (1 + pr * 0.5) * Math.exp(learned);
+    let w = s.w * (1 + pr * 0.5) * Math.exp(learned) * (s.pillar === TODAY ? FEATURE_BOOST : 1);
     w /= 1 + (inBuf[s.key] || 0) / 15;
+    if (!s.core) w /= 1 + (pilBuf[s.pillar] || 0) / 40;               // keep the buffer itself varied
     if (s.fails) w /= 1 + s.fails;
     cands.push([s, w]);
   }
@@ -269,7 +300,7 @@ function ingest(items, src) {
 async function fetchArena(src) {
   // First visit: start on a random page so every session is different
   if (!src.page) src.page = src.total ? 1 + Math.floor(Math.random() * src.total) : 1;
-  const url = `https://api.are.na/v3/channels/${encodeURIComponent(src.slug)}/contents?page=${src.page}&per=${ARENA_PER}`;
+  const url = `https://api.are.na/v3/channels/${encodeURIComponent(src.slug)}/contents?page=${src.page}&per=${src.per || ARENA_PER}`;
   let res;
   try { res = await fetch(url, { headers: { Accept: 'application/json' } }); }
   catch { throw new Error('network'); }       // rate-limit responses lack CORS headers → land here
@@ -280,7 +311,7 @@ async function fetchArena(src) {
   const meta = json.meta || {};
   if (meta.total_pages) {
     const first = src.total == null;
-    src.total = meta.total_pages; S.totals[src.key] = src.total; sv(K.tot, S.totals);
+    src.total = meta.total_pages; S.totals[totKey(src)] = src.total; sv(K.tot, S.totals);
     if (meta.total_count === 0) throw new Error('dead');
     if (first && src.page === 1 && src.total > 1) { src.page = 1 + Math.floor(Math.random() * src.total); }
     else src.page++;
@@ -296,7 +327,7 @@ async function fetchArena(src) {
     const text = `${title} ${desc}`;
     if (excluded(text)) continue;
     out.push({
-      id: `arena-${b.id}`, src: src.key, pillar: src.pillar, link: `https://www.are.na/block/${b.id}`,
+      id: `arena-${b.id}`, src: src.key, pillar: src.pillar, core: !!src.core, color: hashColor(im.blurhash), link: `https://www.are.na/block/${b.id}`,
       thumb: im.small.src,
       srcset: `${im.small.src} 400w, ${im.small.src_2x || im.medium?.src || im.small.src} 800w`,
       full: im.large?.src || im.medium?.src || im.src,
@@ -344,7 +375,7 @@ async function fetchTumblr(src) {
       const big = sizes[sizes.length - 1];
       const set = sizes.filter(s => s.width >= 250 && s.width <= 1280);
       out.push({
-        id: `tumblr-${post.id}-${i}`, src: src.key, pillar: src.pillar, link: post.post_url,
+        id: `tumblr-${post.id}-${i}`, src: src.key, pillar: src.pillar, core: !!src.core, link: post.post_url,
         thumb: best.url,
         srcset: set.length > 1 ? set.map(s => `${s.url} ${s.width}w`).join(', ') : '',
         full: (sizes.filter(s => s.width <= 1280).pop() || big).url, orig: big.url,
@@ -364,7 +395,8 @@ function getProfile() {
   const tw = {}, src = {}, pillar = {}, asp = {};
   const votes = Object.values(S.ix).filter(v => v.score && v.f).sort((a, b) => (b.ts || 0) - (a.ts || 0)).slice(0, 600);
   votes.forEach((v, i) => {
-    const w = Math.sign(v.score) * Math.min(2, Math.abs(v.score)) * Math.pow(DECAY, i) * (v.score < 0 ? 1.4 : 1);
+    const age = Math.max(0, (now() - (v.ts || 0)) / 864e5);
+    const w = Math.sign(v.score) * Math.min(2, Math.abs(v.score)) * Math.pow(DECAY, i) * Math.pow(0.5, age / VOTE_HALFLIFE) * (v.score < 0 ? 1.4 : 1);
     for (const t of v.f.toks || []) tw[t] = (tw[t] || 0) + w;
     if (v.f.src) src[v.f.src] = (src[v.f.src] || 0) + w;
     if (v.f.pillar) pillar[v.f.pillar] = (pillar[v.f.pillar] || 0) + w;
@@ -385,6 +417,7 @@ function scoreItem(it, p) {
   let ts = 0; for (const t of it.toks || []) ts += p.tw[t] || 0;
   s += Math.max(-12, Math.min(12, ts * 2));
   s += (p.asp[aspect(it)] || 0) * 1.5;
+  if (it.pillar === TODAY || (it.lex && it.lex[TODAY])) s += 4;    // today's featured theme
   if (S.seen.has(it.id)) s -= 30;                                   // seen before → sink
   s += (hash(it.id + S.sessionSeed) % 1000) / 1000 * 7;             // session-fresh serendipity
   return s;
@@ -408,25 +441,36 @@ function renderMore(n = BATCH, force = true) {
   if (!S.buf.length && S.rerun.length && S.starveSince && now() - S.starveSince > 1500) S.buf = S.rerun.splice(0, 60); // nothing fresh → reruns
   if (!S.buf.length) return 0;
   // first screen: wait (≤1.2s) until at least two sources have answered, so it isn't all one source
-  if (!S.order.length && new Set(S.buf.map(i => i.src)).size < 2 && now() - S.bootT < 1200) return 0;
+  if (!S.order.length && new Set(S.buf.map(i => i.src)).size < 3 && now() - S.bootT < 1000) return 0;
   const p = getProfile();
   const scored = S.buf.map(it => [it, scoreItem(it, p)]).sort((a, b) => b[1] - a[1]);
   const picked = [], used = new Set();
-  const recent = S.order.slice(-6).map(i => i.src);
-  const take = it => { picked.push(it); used.add(it.id); recent.push(it.src); };
+  const recentItems = S.order.slice(-30);
+  const recent = recentItems.map(i => i.src);
+  const take = it => { picked.push(it); used.add(it.id); recent.push(it.src); recentItems.push(it); };
   while (picked.length < n && used.size < scored.length) {
-    if (Math.random() < EXPLORE) {
-      const pool = scored.filter(([it]) => !used.has(it.id));
-      take(pool[Math.floor(Math.random() * pool.length)][0]);
-      continue;
-    }
+    const win = recentItems.slice(-30);
+    const wantCore = (win.length ? win.filter(i => i.core).length / win.length : 0) < CORE_SHARE;
     const last3 = recent.slice(-3);
+    const pc = {}; for (const i of win) if (!i.core) pc[i.pillar] = (pc[i.pillar] || 0) + 1;
+    const okDiv = it => last3.filter(s => s === it.src).length < 2;                 // max 2 of one source in any 3
+    const sc = {}; for (const i of win) sc[i.src] = (sc[i.src] || 0) + 1;
+    const okCap = it => it.core || ((pc[it.pillar] || 0) < PILLAR_CAP * 30 && (sc[it.src] || 0) < 6);   // no theme or source takes over
     let chosen = null;
-    for (const [it] of scored) {
-      if (used.has(it.id)) continue;
-      const sameRun = last3.filter(s => s === it.src).length;
-      if (sameRun >= 2) continue;                                  // max 2 of the same source in any 3
-      chosen = it; break;
+    if (!wantCore && Math.random() < EXPLORE) {
+      // explore: reach for themes you haven't seen in a while
+      const counts = {}; for (const i of S.order.slice(-80)) counts[i.pillar] = (counts[i.pillar] || 0) + 1;
+      const pool = scored.filter(([it]) => !used.has(it.id) && !it.core && okDiv(it) && okCap(it));
+      if (pool.length) {
+        const ranked = pool.map(([it]) => [it, (counts[it.pillar] || 0) + Math.random() * 4]).sort((a, b) => a[1] - b[1]);
+        chosen = ranked[Math.floor(Math.random() * Math.min(6, ranked.length))][0];
+      }
+    }
+    // best-scoring image that fits; preferences relax one at a time before diversity ever breaks
+    const passes = [it => wantCore === !!it.core && okDiv(it) && okCap(it), it => okDiv(it) && okCap(it), it => it.core && okDiv(it), okDiv];
+    for (const fits of passes) {
+      if (chosen) break;
+      for (const [it] of scored) if (!used.has(it.id) && fits(it)) { chosen = it; break; }
     }
     if (!chosen) {
       if (!force || picked.length >= 6) break;     // stop rather than stack one source; next pump continues
@@ -475,6 +519,7 @@ function appendCards(list) {
     const card = document.createElement('div');
     card.className = 'c'; card.dataset.id = it.id; card.dataset.ar = ar;
     card.style.aspectRatio = String(ar);
+    if (it.color) card.style.backgroundColor = it.color;              // the image's own average colour while it loads
     const img = document.createElement('img');
     img.alt = ''; img.decoding = 'async'; img.draggable = false;
     img.dataset.src = it.thumb; if (it.srcset) { img.dataset.srcset = it.srcset; img.sizes = sizes; }
@@ -541,7 +586,15 @@ function observeImages() {
 
 // ── PUMP: keep the page ~2.5 screens ahead of you ────────────
 let ticking = false;
-function onScroll() { if (!ticking) { ticking = true; requestAnimationFrame(() => { ticking = false; pump(); }); } }
+let lastY = 0;
+function onScroll() {
+  // topbar slides away while you dig down, returns the moment you scroll up
+  const y = window.scrollY, bar = $('bar');
+  if (y > lastY + 8 && y > 140) bar.classList.add('hide');
+  else if (y < lastY - 8 || y < 60) bar.classList.remove('hide');
+  if (Math.abs(y - lastY) > 8) lastY = y;
+  if (!ticking) { ticking = true; requestAnimationFrame(() => { ticking = false; pump(); }); }
+}
 function pump() {
   const vh = window.innerHeight;
   const low = feed.getBoundingClientRect().bottom < vh * (1 + NEAR);
@@ -550,7 +603,7 @@ function pump() {
   for (let i = 0; i < 4 && S.buf.length; i++) {
     const b = feed.getBoundingClientRect().bottom;
     if (b >= vh * (1 + NEAR)) break;
-    if (!renderMore(BATCH, b < vh * 1.4)) break;   // only allow same-source runs when you're about to hit the end
+    if (!renderMore(BATCH, b < vh * 1.4 && S.order.length > 40)) break;   // relax variety rules only when you're about to hit the end
   }
   if (S.vOpen && S.order.length - S.vIdx < 8 && S.buf.length) renderMore();
   if (S.buf.length < BUF_LOW) schedule();
@@ -578,7 +631,7 @@ function renderAbout() {
     .sort((a, b) => b[2] - a[2]);
   const max = Math.max(...rows.map(r => r[2]), 0.01);
   $('abTaste').innerHTML = rows.map(([k, v, w]) =>
-    `<div class="tr"><span class="tl">${esc(v.label)}</span><span class="tb"><i style="width:${Math.round(w / max * 100)}%"></i></span></div>`).join('') +
+    `<div class="tr${k === TODAY ? ' today' : ''}"><span class="tl">${esc(v.label)}${k === TODAY ? ' <em>today</em>' : ''}</span><span class="tb"><i style="width:${Math.round(w / max * 100)}%"></i></span></div>`).join('') +
     (TASTE.themes?.length ? `<p class="themes">${TASTE.themes.map(esc).join(' · ')}</p>` : '');
   const list = document.createElement('div'); list.className = 'src-list';
   for (const s of sourceState) {
@@ -603,6 +656,7 @@ function vote(it, val) {
   _prof = null;                                                    // re-learn on next render
   if (score > 0) {
     snapshot(it);
+    try { navigator.vibrate?.(8); } catch {}
     if (srcByKey.has(it.src) && S.boost.filter(b => b.key === it.src).length < 2) { S.boost.push({ key: it.src, t: now() }); schedule(); }
   }
   sv(K.ix, S.ix);
@@ -633,7 +687,10 @@ function openViewer(it) {
   S.vOpen = true; showV();
   $('vw').classList.add('on'); document.documentElement.classList.add('locked');
 }
-function closeViewer() { S.vOpen = false; $('vw').classList.remove('on'); document.documentElement.classList.remove('locked'); }
+function closeViewer() {
+  S.vOpen = false; $('vw').classList.remove('on', 'bare'); document.documentElement.classList.remove('locked');
+  const img = $('vwImg'); img.style.transition = img.style.transform = img.style.opacity = ''; $('vwBg').style.opacity = '';
+}
 function curV() { return S.order[S.vIdx] || null; }
 function navV(d) {
   if (d > 0 && S.vIdx >= S.order.length - 1) { if (!renderMore(8)) return; }
@@ -649,7 +706,6 @@ function showV() {
   const sc = S.ix[it.id]?.score || 0;
   $('vL').classList.toggle('al', sc > 0);
   $('vD').classList.toggle('ad', sc < 0);
-  $('vwSt').textContent = `${S.vIdx + 1} / ${S.order.length}`;
   for (const k of [1, 2]) { const n = S.order[S.vIdx + k]; if (n) new Image().src = n.full; }
   markSeenQuiet(it.id);
 }
@@ -780,7 +836,7 @@ function bind() {
   $('nfb').onclick = createF;
   $('nfi').onkeydown = e => { if (e.key === 'Enter') createF(); };
   $('vwBg').onclick = closeViewer;
-  $('vwImg').onclick = () => navV(1);
+  $('vwImg').onclick = () => { if (HOVER.matches) navV(1); };
   $('vL').onclick = () => voteV(1);
   $('vD').onclick = () => voteV(-1);
   $('vS').onclick = openSM;
@@ -811,14 +867,40 @@ function bind() {
     if ($('pn').classList.contains('on')) { if (e.key === 'Escape') closePN(); return; }
     if (!$('about').classList.contains('off')) { if (e.key === 'Escape') closeAbout(); return; }
   });
-  // swipe in viewer: left/right navigate, down closes
-  let tx = 0, ty = 0;
-  $('vw').addEventListener('touchstart', e => { tx = e.touches[0].clientX; ty = e.touches[0].clientY; }, { passive: true });
-  $('vw').addEventListener('touchend', e => {
-    if (!S.vOpen) return;
-    const dx = e.changedTouches[0].clientX - tx, dy = e.changedTouches[0].clientY - ty;
-    if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy)) navV(dx < 0 ? 1 : -1);
-    else if (dy > 90 && Math.abs(dy) > Math.abs(dx)) closeViewer();
+  // viewer gestures: the image follows your finger; swipe sideways to move, down to close,
+  // tap to hide the controls, double-tap to like
+  const vimg = $('vwImg'), vbg = $('vwBg');
+  let g = null, lastTapV = 0, tapTV = 0;
+  const setT = (tf, op, bgOp, anim) => { vimg.style.transition = anim ? 'transform .24s cubic-bezier(.2,.8,.2,1), opacity .24s' : 'none'; vimg.style.transform = tf; vimg.style.opacity = op; vbg.style.opacity = bgOp; };
+  $('vw').addEventListener('touchstart', e => {
+    if (e.target.closest('#vwBar') || e.touches.length > 1) { g = null; return; }
+    g = { x: e.touches[0].clientX, y: e.touches[0].clientY, t: now(), dx: 0, dy: 0, axis: null };
+  }, { passive: true });
+  $('vw').addEventListener('touchmove', e => {
+    if (!g || e.touches.length > 1) { g = null; return; }
+    g.dx = e.touches[0].clientX - g.x; g.dy = e.touches[0].clientY - g.y;
+    if (!g.axis && Math.hypot(g.dx, g.dy) > 10) g.axis = Math.abs(g.dx) > Math.abs(g.dy) ? 'x' : 'y';
+    if (g.axis === 'x') setT(`translateX(${g.dx}px)`, 1 - Math.min(.35, Math.abs(g.dx) / 900), '', false);
+    else if (g.axis === 'y' && g.dy > 0) setT(`translateY(${g.dy}px) scale(${1 - Math.min(.15, g.dy / 1600)})`, 1, String(1 - Math.min(.7, g.dy / 420)), false);
+  }, { passive: true });
+  $('vw').addEventListener('touchend', () => {
+    if (!g || !S.vOpen) return;
+    const { dx, dy, axis, t } = g; g = null;
+    const fast = now() - t < 260;
+    if (!axis) {                                                   // a tap
+      const tt = now();
+      if (tt - lastTapV < 300) { clearTimeout(tapTV); lastTapV = 0; const it = curV(); if (it && !(S.ix[it.id]?.score > 0)) voteV(1); burst($('vw')); return; }
+      lastTapV = tt; tapTV = setTimeout(() => $('vw').classList.toggle('bare'), 300);
+      return;
+    }
+    if (axis === 'x' && (Math.abs(dx) > 70 || (fast && Math.abs(dx) > 30))) {
+      const dir = dx < 0 ? 1 : -1;
+      if ((dir > 0 && S.vIdx >= S.order.length - 1 && !S.buf.length) || (dir < 0 && S.vIdx === 0)) { setT('', '', '', true); return; }
+      setT(`translateX(${-dir * innerWidth}px)`, 0, '', true);
+      setTimeout(() => { navV(dir); setT(`translateX(${dir * 60}px)`, 0, '', false); requestAnimationFrame(() => requestAnimationFrame(() => setT('', '', '', true))); }, 200);
+    } else if (axis === 'y' && dy > 110) {
+      setT(`translateY(${innerHeight}px)`, 0, '0', true); setTimeout(closeViewer, 220);
+    } else setT('', '', '', true);                                 // snap back
   }, { passive: true });
   $('about').classList.add('off');
 }
