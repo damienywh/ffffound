@@ -13,7 +13,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@400;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="styles.css?v=9.2">
+<link rel="stylesheet" href="styles.css?v=9.3">
 <script>
   // Apply theme before first paint so dark mode never flashes light
   try {
@@ -27,41 +27,32 @@
 <nav id="bar">
   <div class="mast"><span class="wm">Caffeine for the Abyss</span><span class="ed" id="ed"></span></div>
   <div class="nav">
-    <button id="bInfo" title="About" aria-label="About">
-      <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4"/><circle cx="8" cy="4.9" r=".55" class="fill"/></svg>
-    </button>
-    <button id="bFold" title="Collections" aria-label="Collections">
-      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.8 4.2h4.3l1.4 1.5h6.7v7.1H1.8z"/></svg>
-    </button>
-    <button id="bTheme" title="Theme" aria-label="Toggle theme">
-      <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 1.5a6.5 6.5 0 0 1 0 13z" class="fill"/></svg>
-    </button>
+    <button id="bInfo" title="About" aria-label="About"><i data-i="info"></i></button>
+    <button id="bFold" title="Collections" aria-label="Collections"><i data-i="folder"></i></button>
+    <button id="bTheme" title="Theme" aria-label="Toggle theme"><i data-i="contrast"></i></button>
   </div>
 </nav>
 
 <main id="feed" aria-live="off"></main>
 <div id="loader" class="off"><span class="dot"></span><span class="dot"></span><span class="dot"></span></div>
 <div id="feedEnd">
-  <button id="loadMore" title="Load more" aria-label="Load more">
-    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v10M3.8 8.6 8 12.8l4.2-4.2"/></svg>
-  </button>
+  <button id="loadMore" title="Load more" aria-label="Load more"><i data-i="arrowDown"></i></button>
   <span id="feedMsg"></span>
 </div>
 
 <div id="vw" role="dialog" aria-modal="true" aria-label="Image viewer">
   <div id="vwBg"></div>
-  <img id="vwImg" alt="">
+  <button id="vX" class="vx" title="Close (esc)" aria-label="Close viewer"><i data-i="close"></i></button>
+  <figure id="vwFig"><img id="vwImg" alt=""></figure>
   <div id="vwBar">
-    <button id="vL" class="vb" title="Like (f)" aria-label="Like">♥</button>
-    <button id="vD" class="vb" title="Hide (x)" aria-label="Hide">×</button>
-    <button id="vS" class="vb" title="Save (s)" aria-label="Save to collection">
-      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.8 4.2h4.3l1.4 1.5h6.7v7.1H1.8z"/></svg>
-    </button>
-    <a id="vO" class="vb" target="_blank" rel="noopener" title="Original (o)" aria-label="Open original">
-      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v8M4.3 7 8 10.7 11.7 7M3 13.5h10"/></svg>
-    </a>
-    <button id="vP" class="vb vn" title="Previous (←)" aria-label="Previous">‹</button>
-    <button id="vN" class="vb vn" title="Next (→)" aria-label="Next">›</button>
+    <button id="vP" class="vb" title="Previous (←)" aria-label="Previous"><i data-i="chevL"></i></button>
+    <span class="vsep"></span>
+    <button id="vL" class="vb" title="Like (f)" aria-label="Like"><i data-i="heart"></i></button>
+    <button id="vD" class="vb" title="Hide (x)" aria-label="Hide"><i data-i="close"></i></button>
+    <button id="vS" class="vb" title="Save (s)" aria-label="Save to collection"><i data-i="folder"></i></button>
+    <a id="vO" class="vb" target="_blank" rel="noopener" title="Original (o)" aria-label="Open original"><i data-i="download"></i></a>
+    <span class="vsep"></span>
+    <button id="vN" class="vb" title="Next (→)" aria-label="Next"><i data-i="chevR"></i></button>
   </div>
   <div id="vwSt"></div>
 </div>
@@ -69,20 +60,20 @@
 <div id="sm">
   <div class="mbg"></div>
   <div class="mbox">
-    <div class="mhd"><span>save to collection</span><button id="smX" aria-label="Close">×</button></div>
+    <div class="mhd"><h3>Save to</h3><button id="smX" aria-label="Close"><i data-i="close"></i></button></div>
     <div id="fl"></div>
-    <div class="mnw"><input id="nfi" type="text" placeholder="new collection" maxlength="40"><button id="nfb" aria-label="Create collection">+</button></div>
+    <div class="mnw"><input id="nfi" type="text" placeholder="New collection" maxlength="40" autocomplete="off"><button id="nfb" aria-label="Create collection"><i data-i="plus"></i></button></div>
   </div>
 </div>
 
 <div id="pn">
   <div class="pnBg"></div>
   <div class="pnC">
-    <div class="pnH"><span>collections</span><button id="pnX" aria-label="Close">×</button></div>
+    <div class="pnH"><h3>Collections</h3><button id="pnX" aria-label="Close"><i data-i="close"></i></button></div>
     <div class="pnU" id="pnU"></div>
     <div id="pl"></div>
     <div class="pnF">
-      <button id="pnBk" class="off">← back</button>
+      <button id="pnBk" class="off"><i data-i="arrowL"></i><span>Back</span></button>
       <div class="pa"><button id="expB">export</button><label class="fl">import<input type="file" id="impI" accept="application/json" hidden></label></div>
     </div>
   </div>
@@ -91,17 +82,17 @@
 <div id="about" class="off">
   <div class="abBg"></div>
   <div class="abC">
-    <div class="abH"><span>about</span><button id="abX" aria-label="Close">×</button></div>
+    <div class="abH"><h3>About</h3><button id="abX" aria-label="Close"><i data-i="close"></i></button></div>
     <div class="abBody">
       <p>A private, endless visual archive tuned to your taste. Nothing to read, just pictures.</p>
-      <h4>how it learns</h4>
-      <p>About half of what you see is the original ffffound archive. The rest is curated from your taste, and each day leans into a different theme.</p>
-      <p>♥ boosts the source, the subject and the shape of an image. × hides it and quietly suppresses things like it. Recent votes count most and old ones fade, so your taste can drift. Some picks deliberately wander into themes you haven't seen lately, and anything you've already scrolled past sinks to the back, so every visit starts fresh.</p>
-      <h4>your taste</h4>
+      <h4>How it learns</h4>
+      <p>About a third of what you see is the original ffffound archive. The rest is curated from your taste, and each day leans into a different theme.</p>
+      <p><i data-i="heart" class="inl"></i> Like boosts the source, the subject and the shape of an image. <i data-i="close" class="inl"></i> Hide removes it and quietly suppresses things like it. Recent votes count most and old ones fade, so your taste can drift. Some picks deliberately wander into themes you haven't seen lately, and anything you've already scrolled past sinks to the back, so every visit starts fresh.</p>
+      <h4>Your taste</h4>
       <div id="abTaste"></div>
-      <h4>gestures</h4>
-      <p class="kbd">tap: open · double-tap: like<br>viewer: swipe ← → · swipe down to close · tap to hide controls · double-tap to like<br>keys: ← → j k · f like · x hide · s save · o original · esc close</p>
-      <h4>sources</h4>
+      <h4>Gestures</h4>
+      <dl class="kbd"><dt>Feed</dt><dd>tap to open · double-tap to like</dd><dt>Viewer</dt><dd>swipe sideways to browse · swipe down to close · tap to hide controls · double-tap to like</dd><dt>Keys</dt><dd>← → or j k · f like · x hide · s save · o original · esc close</dd></dl>
+      <h4>Sources</h4>
       <div id="abSources"></div>
       <div id="abStats"></div>
     </div>
@@ -113,8 +104,8 @@
   window.addEventListener('error', function (e) { var el = document.getElementById('err'); if (!el) return; el.hidden = false; el.textContent += (e.message || 'error') + (e.filename ? ' — ' + e.filename.split('/').pop() + ':' + e.lineno : '') + '\n'; });
   window.addEventListener('unhandledrejection', function (e) { var el = document.getElementById('err'); if (!el) return; el.hidden = false; el.textContent += 'promise: ' + (e.reason && e.reason.message || e.reason) + '\n'; });
 </script>
-<script src="firebase-config.js?v=9.2"></script>
-<script src="taste-profile.js?v=9.2"></script>
-<script src="app.js?v=9.2"></script>
+<script src="firebase-config.js?v=9.3"></script>
+<script src="taste-profile.js?v=9.3"></script>
+<script src="app.js?v=9.3"></script>
 </body>
 </html>
