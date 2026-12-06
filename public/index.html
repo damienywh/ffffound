@@ -13,7 +13,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@400;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="styles.css?v=9.1.1">
+<link rel="stylesheet" href="styles.css?v=9.2">
 <script>
   // Apply theme before first paint so dark mode never flashes light
   try {
@@ -113,8 +113,8 @@
   window.addEventListener('error', function (e) { var el = document.getElementById('err'); if (!el) return; el.hidden = false; el.textContent += (e.message || 'error') + (e.filename ? ' — ' + e.filename.split('/').pop() + ':' + e.lineno : '') + '\n'; });
   window.addEventListener('unhandledrejection', function (e) { var el = document.getElementById('err'); if (!el) return; el.hidden = false; el.textContent += 'promise: ' + (e.reason && e.reason.message || e.reason) + '\n'; });
 </script>
-<script src="firebase-config.js?v=9.1.1"></script>
-<script src="taste-profile.js?v=9.1.1"></script>
-<script src="app.js?v=9.1.1"></script>
+<script src="firebase-config.js?v=9.2"></script>
+<script src="taste-profile.js?v=9.2"></script>
+<script src="app.js?v=9.2"></script>
 </body>
 </html>
