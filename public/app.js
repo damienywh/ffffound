@@ -518,7 +518,7 @@ function appendCards(list) {
     const ar = Math.max(0.25, Math.min(4, (it.w || 1) / (it.h || 1)));
     const card = document.createElement('div');
     card.className = 'c'; card.dataset.id = it.id; card.dataset.ar = ar;
-    card.style.aspectRatio = String(ar);
+    card.style.setProperty('--r', (100 / ar).toFixed(3) + '%');
     if (it.color) card.style.backgroundColor = it.color;              // the image's own average colour while it loads
     const img = document.createElement('img');
     img.alt = ''; img.decoding = 'async'; img.draggable = false;
