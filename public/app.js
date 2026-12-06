@@ -220,7 +220,26 @@ function masthead() {
   const lab = TODAY ? (TASTE.pillars[TODAY].short || TASTE.pillars[TODAY].label) : '';
   $('ed').textContent = `${d.toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short' }).toLowerCase().replace(',', '')}${lab ? '  ·  today: ' + lab : ''}`;
 }
+// ── ICONS — one drawn set (20px grid, 1.4 stroke); no emoji or text glyphs ──
+const ICONS = {
+  heart: '<path class="hf" d="M10 16.4S3.2 12.3 3.2 7.6c0-2.2 1.7-3.9 3.8-3.9 1.3 0 2.4.6 3 1.7.6-1.1 1.7-1.7 3-1.7 2.1 0 3.8 1.7 3.8 3.9 0 4.7-6.8 8.8-6.8 8.8z"/>',
+  close: '<path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/>',
+  folder: '<path d="M3 5.8h4.6l1.5 1.6h7.9v7.8H3z"/>',
+  download: '<path d="M10 3.6v8.6M6.3 8.7 10 12.4l3.7-3.7M4.2 16.2h11.6"/>',
+  chevL: '<path d="M12.2 4.6 6.8 10l5.4 5.4"/>',
+  chevR: '<path d="M7.8 4.6l5.4 5.4-5.4 5.4"/>',
+  check: '<path d="M4.8 10.4l3.3 3.3 7.1-7.4"/>',
+  plus: '<path d="M10 4.6v10.8M4.6 10h10.8"/>',
+  arrowL: '<path d="M15.6 10H4.6M8.8 5.8 4.6 10l4.2 4.2"/>',
+  arrowDown: '<path d="M10 3.6v12M5.8 11.4 10 15.6l4.2-4.2"/>',
+  info: '<circle cx="10" cy="10" r="7"/><path d="M10 9v5"/><circle class="dot" cx="10" cy="6.3" r=".8"/>',
+  contrast: '<circle cx="10" cy="10" r="7"/><path class="dot" d="M10 3a7 7 0 0 1 0 14z"/>',
+};
+const icon = (name, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 20 20" aria-hidden="true" focusable="false">${ICONS[name] || ''}</svg>`;
+function hydrateIcons(root = document) { root.querySelectorAll('i[data-i]').forEach(el => { el.outerHTML = icon(el.dataset.i, el.className); }); }
+
 function init() {
+  hydrateIcons();
   masthead();
   applyTheme();
   bind();
@@ -366,15 +385,16 @@ async function fetchArena(src) {
   for (const b of json.data || []) {
     const im = b.image;
     if (b.type !== 'Image' || !im || !im.small?.src) continue;
+    const gif = /gif/i.test(im.content_type || '') && im.src;     // resized copies of a GIF are stills → use the original so it moves
     const title = (b.title || '').replace(/\.(jpe?g|png|gif|webp|jp2)\b.*$/i, '');
     const desc = typeof b.description === 'object' ? (b.description?.plain || '') : (b.description || '');
     const text = `${title} ${desc}`;
     if (excluded(text)) continue;
     out.push({
       id: `arena-${b.id}`, src: src.key, pillar: src.pillar, core: !!src.core, color: hashColor(im.blurhash), link: `https://www.are.na/block/${b.id}`,
-      thumb: im.small.src,
-      srcset: `${im.small.src} 400w, ${im.small.src_2x || im.medium?.src || im.small.src} 800w`,
-      full: im.large?.src || im.medium?.src || im.src,
+      thumb: gif ? im.src : im.small.src, gif: !!gif,
+      srcset: gif ? '' : `${im.small.src} 400w, ${im.small.src_2x || im.medium?.src || im.small.src} 800w`,
+      full: gif ? im.src : (im.large?.src || im.medium?.src || im.src),
       orig: im.src || im.large?.src,
       w: im.width || im.small.width || 1000, h: im.height || im.small.height || 1000,
       toks: tok(text).slice(0, 14), lex: lexPillars(text),
@@ -587,8 +607,8 @@ function appendCards(list) {
     card.appendChild(img);
 
     const ho = document.createElement('div'); ho.className = 'ho';
-    const bL = document.createElement('button'); bL.className = 'hb hl-b'; bL.textContent = '♥'; bL.title = 'Like'; bL.setAttribute('aria-label', 'Like');
-    const bD = document.createElement('button'); bD.className = 'hb'; bD.textContent = '×'; bD.title = 'Hide'; bD.setAttribute('aria-label', 'Hide');
+    const bL = document.createElement('button'); bL.className = 'hb hl-b'; bL.innerHTML = icon('heart'); bL.title = 'Like'; bL.setAttribute('aria-label', 'Like');
+    const bD = document.createElement('button'); bD.className = 'hb'; bD.innerHTML = icon('close'); bD.title = 'Hide'; bD.setAttribute('aria-label', 'Hide');
     bL.onclick = e => { e.stopPropagation(); vote(it, 1); };
     bD.onclick = e => { e.stopPropagation(); vote(it, -1); };
     ho.append(bL, bD); card.appendChild(ho);
@@ -621,7 +641,7 @@ function killCard(card, it, broken) {
 }
 
 function burst(card) {
-  const b = document.createElement('span'); b.className = 'burst'; b.textContent = '♥';
+  const b = document.createElement('span'); b.className = 'burst'; b.innerHTML = icon('heart');
   card.appendChild(b); setTimeout(() => b.remove(), 700);
 }
 
@@ -725,12 +745,14 @@ function vote(it, val) {
     if (score < 0) killCard(card, it);
   }
   if (S.vOpen && curV()?.id === it.id) showV();
-  toast(score > 0 ? 'liked' : score < 0 ? 'hidden' : 'cleared');
+  toast(score > 0 ? 'Liked' : score < 0 ? 'Hidden' : 'Cleared', score > 0 ? 'heart' : score < 0 ? 'close' : '');
   syncPush(it.id);
 }
 function syncCard(card, id) {
   const sc = S.ix[id]?.score || 0;
   card.classList.toggle('liked', sc > 0);
+  if (sc > 0 && !card.querySelector('.lk')) card.insertAdjacentHTML('beforeend', `<span class="lk">${icon('heart')}</span>`);
+  else if (sc <= 0) card.querySelector('.lk')?.remove();
 }
 function markSeenQuiet(id) {
   if (!id || S.seen.has(id)) return;
@@ -788,7 +810,7 @@ function renderFL(iid) {
   for (const n of names) {
     const ids = S.fo[n], inf = ids.includes(iid);
     const d = document.createElement('div'); d.className = 'fi' + (inf ? ' in' : '');
-    d.innerHTML = `<span>${esc(n)}</span><span class="ct">${ids.length}${inf ? ' ✓' : ''}</span>`;
+    d.innerHTML = `<span class="fn">${esc(n)}</span><span class="ct">${ids.length}</span><span class="ck">${inf ? icon('check') : ''}</span>`;
     d.onclick = () => { toggleInF(n, iid); renderFL(iid); };
     fl.appendChild(d);
   }
@@ -824,29 +846,36 @@ function renderPN() {
 function renderPL() {
   const pl = $('pl'); pl.textContent = '';
   const liked = Object.entries(S.ix).filter(([, v]) => v.score > 0);
-  const row = (label, count, fn, del) => {
+  let idx = 0;
+  const cover = ids => { for (const id of ids) { const it = S.pool.get(id) || S.items[id]; if (it?.thumb) return it.thumb; } return ''; };
+  const row = (label, count, fn, del, ids = []) => {
     const d = document.createElement('div'); d.className = 'pf';
-    const l = document.createElement('span'); l.textContent = label;
+    const no = document.createElement('span'); no.className = 'pno'; no.textContent = String(++idx).padStart(2, '0');
+    const cv = document.createElement('span'); cv.className = 'pcv';
+    const src = cover(ids); if (src) { const im = document.createElement('img'); im.src = src; im.alt = ''; im.loading = 'lazy'; cv.appendChild(im); }
+    const l = document.createElement('span'); l.className = 'pnm'; l.textContent = label;
     const r = document.createElement('span'); r.className = 'pfr';
     const c = document.createElement('span'); c.className = 'fc'; c.textContent = count;
     r.appendChild(c);
-    if (del) { const b = document.createElement('button'); b.className = 'pfd'; b.textContent = 'delete'; b.onclick = e => { e.stopPropagation(); del(); }; r.appendChild(b); }
-    d.append(l, r); d.onclick = fn; pl.appendChild(d);
+    if (del) { const b = document.createElement('button'); b.className = 'pfd'; b.textContent = 'Delete'; b.onclick = e => { e.stopPropagation(); del(); }; r.appendChild(b); }
+    d.append(no, cv, l, r); d.onclick = fn; pl.appendChild(d);
   };
-  if (liked.length) row('♥ liked', liked.length, () => { pMode = 'folder'; pFolder = '__liked__'; renderPN(); });
+  const likedIds = liked.sort((a, b) => (b[1].ts || 0) - (a[1].ts || 0)).map(([id]) => id);
+  if (liked.length) row('Liked', liked.length, () => { pMode = 'folder'; pFolder = '__liked__'; renderPN(); }, null, likedIds);
   for (const n of Object.keys(S.fo).sort()) {
     row(n, S.fo[n].length, () => { pMode = 'folder'; pFolder = n; renderPN(); },
-      () => { if (confirm(`Delete "${n}"? The images stay in your likes.`)) { delete S.fo[n]; sv(K.fo, S.fo); syncPush(); renderPN(); } });
+      () => { if (confirm(`Delete "${n}"? The images stay in your likes.`)) { delete S.fo[n]; sv(K.fo, S.fo); syncPush(); renderPN(); } }, S.fo[n]);
   }
-  if (!liked.length && !Object.keys(S.fo).length) pl.innerHTML = '<div class="empty">like or save images and they collect here</div>';
+  if (!liked.length && !Object.keys(S.fo).length) pl.innerHTML = `<div class="empty"><p>Nothing collected yet.</p><p>Like an image, or save it from the viewer, and it lands here.</p></div>`;
 }
 function renderPF() {
   const pl = $('pl'); pl.textContent = '';
   const ids = pFolder === '__liked__'
     ? Object.entries(S.ix).filter(([, v]) => v.score > 0).sort((a, b) => (b[1].ts || 0) - (a[1].ts || 0)).map(([id]) => id)
     : (S.fo[pFolder] || []);
-  const h = document.createElement('div'); h.className = 'pft'; h.textContent = pFolder === '__liked__' ? 'liked' : pFolder; pl.appendChild(h);
-  if (!ids.length) { pl.insertAdjacentHTML('beforeend', '<div class="empty">empty</div>'); return; }
+  const h = document.createElement('div'); h.className = 'pft';
+  h.innerHTML = `<span class="pt">${esc(pFolder === '__liked__' ? 'Liked' : pFolder)}</span><span class="pc">${ids.length} ${ids.length === 1 ? 'image' : 'images'}</span>`; pl.appendChild(h);
+  if (!ids.length) { pl.insertAdjacentHTML('beforeend', '<div class="empty"><p>Empty for now.</p></div>'); return; }
   const g = document.createElement('div'); g.className = 'pgrid';
   for (const id of ids) {
     const it = S.pool.get(id) || (S.items[id] && { id, ...S.items[id] });
@@ -895,6 +924,8 @@ function bind() {
   $('nfb').onclick = createF;
   $('nfi').onkeydown = e => { if (e.key === 'Enter') createF(); };
   $('vwBg').onclick = closeViewer;
+  $('vX').onclick = closeViewer;
+  $('vwFig').onclick = e => { if (e.target === $('vwFig')) closeViewer(); };
   $('vwImg').onclick = () => { if (HOVER.matches) navV(1); };
   $('vL').onclick = () => voteV(1);
   $('vD').onclick = () => voteV(-1);
@@ -1059,10 +1090,11 @@ function safeDomain(u) { try { return new URL(u).hostname.replace(/^www\./, '');
 function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
 function sv(k, d) { try { localStorage.setItem(k, JSON.stringify(d)); } catch {} }
 function ld(k, fb) { try { const r = localStorage.getItem(k); return r ? JSON.parse(r) : fb; } catch { return fb; } }
-function toast(m) {
+function toast(m, ic = '') {
   document.querySelector('.toast')?.remove();
-  const t = document.createElement('div'); t.className = 'toast'; t.textContent = m;
-  document.body.appendChild(t); setTimeout(() => t.remove(), 1400);
+  const t = document.createElement('div'); t.className = 'toast' + (ic === 'heart' ? ' t-like' : '');
+  t.innerHTML = (ic ? icon(ic) : '') + `<span>${esc(m)}</span>`;
+  document.body.appendChild(t); setTimeout(() => t.remove(), 1500);
 }
 
 init();
